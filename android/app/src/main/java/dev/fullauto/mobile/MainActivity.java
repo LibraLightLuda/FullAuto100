@@ -14,8 +14,12 @@ import java.io.IOException;
 import java.util.*;
 
 public final class MainActivity extends Activity {
-    private static final int BG=0xfff0f4f6, INK=0xff10283c, SUB=0xff536778,
-            TEAL=0xff006b59, MINT=0xff49e5b9, WHITE=0xffffffff, PALE=0xffe0f5ef, RED=0xffad3434;
+    private static final int BG=0xfff3f3ec, WHITE=0xfffbfbf6, INK=0xff202c25,
+            SUB=0xff505d54, MUTED=0xff647169, LINE=0xffd6ddd4, PALE=0xffe5ece3,
+            TEAL=0xff285846, RED=0xff9a4036;
+    private static final int CAPTION_SP=13, BODY_SP=14, SECTION_SP=16, TITLE_SP=18;
+    private static final Typeface REGULAR=Typeface.create("sans-serif",Typeface.NORMAL);
+    private static final Typeface STRONG=Typeface.create(REGULAR,600,false);
     private Accounts accounts;
     private Shop shop;
     private RunQueue queue;
@@ -28,6 +32,7 @@ public final class MainActivity extends Activity {
     private RunService service;
     private ServiceConnection connection;
     private String pendingReport;
+    private HeaderArt headerArt;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -71,31 +76,82 @@ public final class MainActivity extends Activity {
         shape.setCornerRadius(dp(radius));
         return shape;
     }
-    private TextView label(String text,int size,int color,boolean bold) {
-        TextView v=new TextView(this);
-        v.setText(text);
-        v.setTextSize(size);
-        v.setTextColor(color);
-        if (bold) v.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
-        v.setPadding(0,dp(3),0,dp(3));
-        return v;
+
+    private LinearLayout surface(int padding) {
+        LinearLayout box=column(padding);
+        GradientDrawable paper=fill(WHITE,16);
+        paper.setStroke(dp(1),LINE);
+        box.setBackground(paper);
+        return box;
     }
+
+    private TextView label(String text,int size,int color,boolean strong) {
+        TextView view=new TextView(this);
+        view.setText(text);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        view.setTextLocale(Locale.KOREAN);
+        view.setTypeface(strong ? STRONG : REGULAR);
+        view.setLineSpacing(dp(2),1.12f);
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            view.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_HIGH_QUALITY);
+        }
+        view.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
+        view.setFontFeatureSettings("tnum");
+        return view;
+    }
+
     private Button button(String title,int color,int fg,Runnable action) {
-        Button b=new Button(this);
-        b.setAllCaps(false);
-        b.setText(title);
-        b.setTextSize(14);
-        b.setTextColor(fg);
-        b.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
-        b.setBackground(fill(color,14));
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        b.setMinHeight(dp(46));
-        b.setPadding(dp(12),dp(8),dp(12),dp(8));
-        b.setStateListAnimator(null);
-        b.setOnClickListener(v->action.run());
-        return b;
+        Button button=new Button(this);
+        button.setAllCaps(false);
+        button.setText(title);
+        button.setTextSize(BODY_SP);
+        button.setTextLocale(Locale.KOREAN);
+        button.setTextColor(fg);
+        button.setTypeface(STRONG);
+        var feedback=android.content.res.ColorStateList.valueOf(color==TEAL ? 0x29ffffff : 0x20285846);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(feedback,fill(color,12),null));
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinimumHeight(dp(48));
+        button.setPadding(dp(12),dp(8),dp(12),dp(8));
+        button.setStateListAnimator(null);
+        button.setOnClickListener(view->action.run());
+        return button;
     }
+
+    private CheckBox choice(String title) {
+        CheckBox check=new CheckBox(this);
+        check.setText(title);
+        check.setTextSize(BODY_SP);
+        check.setTextLocale(Locale.KOREAN);
+        check.setTextColor(INK);
+        check.setTypeface(REGULAR);
+        check.setMinHeight(dp(48));
+        return check;
+    }
+
+    private void divider(LinearLayout parent) {
+        parent.addView(newSeparator());
+    }
+
+    private TextView title(String text,int size) {
+        TextView view=label(text,size,INK,true);
+        view.setAccessibilityHeading(true);
+        return view;
+    }
+
+    private TextView position(int number) {
+        TextView marker=label(Integer.toString(number),CAPTION_SP,TEAL,true);
+        marker.setGravity(Gravity.CENTER);
+        marker.setMinWidth(dp(28));
+        marker.setMinHeight(dp(28));
+        marker.setPadding(dp(4),dp(4),dp(4),dp(4));
+        marker.setBackground(fill(PALE,8));
+        marker.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return marker;
+    }
+
     private void flex(LinearLayout parent,View v) {
         boolean vertical=parent.getOrientation()==LinearLayout.VERTICAL;
         parent.addView(v,new LinearLayout.LayoutParams(vertical?-1:0,vertical?0:-2,1));
@@ -108,91 +164,166 @@ public final class MainActivity extends Activity {
     private void dashboard() {
         root.removeAllViews();
         ScrollView scroll=new ScrollView(this);
-        LinearLayout content=column(18);
+        scroll.setFillViewport(true);
+        LinearLayout content=column(20);
         scroll.addView(content);
         flex(root,scroll);
-        LinearLayout head=row();
-        flex(head,label("FullAuto100",24,INK,true));
-        head.addView(button("도움말",BG,TEAL,this::help));
-        content.addView(head);
+
+        LinearLayout header=row();
+        flex(header,title("FullAuto100",TITLE_SP));
+        header.addView(button("도움말",BG,TEAL,this::help));
+        content.addView(header);
         gap(content,12);
-        LinearLayout hero=column(20);
-        hero.setBackground(fill(INK,22));
-        content.addView(hero);
-        hero.addView(label("STOVE    /    플레이크샵",13,MINT,true));
+
         if (!supported) {
-            hero.addView(label("계정 분리 기능이 필요합니다",20,WHITE,true));
-            hero.addView(label("Android 시스템 WebView를 업데이트한 뒤 앱을 다시 여세요. 이 기기에서 계정 분리를 지원하지 않으면 실행할 수 없습니다.",15,WHITE,false));
+            content.addView(title("WebView 업데이트 필요",TITLE_SP));
+            gap(content,8);
+            content.addView(label("Android 시스템 WebView를 업데이트한 뒤 다시 여세요. 계정별 프로필을 지원하는 WebView가 필요합니다.",BODY_SP,SUB,false));
             return;
         }
+
+        content.addView(processOverview());
+        gap(content,20);
+
         int count=accounts.selected().size();
-        hero.addView(label(count==0?"실행할 계정을 선택하세요":count+"개 계정 실행 준비",22,WHITE,true));
-        gap(hero,6);
-        hero.addView(label("미션 수령   →   슬롯   →   100 뽑기",14,0xffc4d7e2,false));
-        gap(content,17);
-        LinearLayout tools=row();
-        flex(tools,label("계정 순서  "+accounts.order.size(),17,INK,true));
-        tools.addView(button("＋ 계정 추가",PALE,TEAL,()->editName(null)));
-        content.addView(tools);
+        LinearLayout actions=row();
+        LinearLayout accountTitle=column(0);
+        accountTitle.addView(title("계정 순서",SECTION_SP));
+        accountTitle.addView(label(accounts.order.isEmpty()?"등록된 계정 없음":count+"개 선택 · 전체 "+accounts.order.size()+"개",CAPTION_SP,SUB,false));
+        flex(actions,accountTitle);
+        actions.addView(button("계정 추가",PALE,TEAL,()->editName(null)));
+        content.addView(actions);
+        gap(content,8);
+
+        LinearLayout list=surface(0);
         if (accounts.order.isEmpty()) {
-            gap(content,14);
-            LinearLayout empty=column(18);
-            empty.setBackground(fill(WHITE,18));
-            empty.addView(label("첫 계정 연결하기",17,INK,true));
-            empty.addView(label("별명을 정하고 STOVE에서 직접 로그인하세요. 플레이크샵에서 잔액이 보이면 ‘연결 확인’을 누르세요.",15,SUB,false));
-            gap(empty,14);
-            empty.addView(button("계정 추가하고 로그인",INK,WHITE,()->editName(null)));
-            content.addView(empty);
-            content.addView(label("계정별로 로그인 상태를 분리합니다. 별명에는 이메일 대신 구분하기 쉬운 이름을 사용하세요.",13,SUB,false));
+            LinearLayout empty=column(16);
+            empty.addView(title("첫 STOVE 계정 연결",SECTION_SP));
+            gap(empty,4);
+            empty.addView(label("계정을 추가해 로그인한 뒤 플레이크샵에서 ‘연결 확인’을 누르세요.",BODY_SP,SUB,false));
+            list.addView(empty);
         }
-        for (String id:accounts.order) {
-            gap(content,10);
-            LinearLayout card=column(12);
-            card.setBackground(fill(WHITE,18));
-            LinearLayout top=row();
-            CheckBox check=new CheckBox(this);
-            check.setChecked(accounts.enabled(id));
-            check.setEnabled(accounts.ready(id));
-            check.setContentDescription(accounts.name(id)+" 실행 선택");
-            check.setButtonTintList(android.content.res.ColorStateList.valueOf(TEAL));
-            check.setOnCheckedChangeListener((v,checked)->{
-                int offset=scroll.getScrollY();
-                accounts.enable(id,checked);
-                dashboard();
-                ScrollView next=(ScrollView)root.getChildAt(0);
-                next.post(()->next.scrollTo(0,offset));
-            });
-            top.addView(check);
-            flex(top,label(accounts.name(id),17,INK,true));
-            top.addView(button(accounts.ready(id)?"관리":"로그인",PALE,TEAL,()->{
-                if (accounts.ready(id)) menu(id); else login(id);
-            }));
-            if (!accounts.ready(id)) top.addView(button("⋯",WHITE,SUB,()->menu(id)));
-            card.addView(top);
-            String last=accounts.logs(id).optString(0,"");
-            String line=accounts.ready(id)?"연결 확인됨  ·  아직 실행 기록이 없습니다":"로그인 후 연결 확인이 필요합니다.";
-            if (!last.isEmpty()) {
-                String[] parts=last.split("\n");
-                line=parts[0]+(parts.length>1?"\n"+parts[1]:"");
-            }
-            TextView note=label(line,13,SUB,false);
-            note.setMaxLines(2);
-            note.setPadding(dp(8),dp(5),dp(8),dp(6));
-            card.addView(note);
-            card.setOnClickListener(v->menu(id));
-            content.addView(card);
+        for (int index=0; index<accounts.order.size(); index++) {
+            if (index>0) divider(list);
+            list.addView(accountRow(accounts.order.get(index),index+1,scroll));
         }
+        content.addView(list);
         if (!accounts.order.isEmpty()) {
             gap(content,12);
-            content.addView(label("계정을 눌러 순서, 로그인, 최근 5회 기록을 관리하세요.",13,SUB,false));
+            content.addView(label("계정 관리에서 실행 순서와 최근 5회 기록을 확인할 수 있습니다.",CAPTION_SP,MUTED,false));
             LinearLayout footer=column(16);
-            footer.setBackground(fill(WHITE,20));
-            Button start=button(count>0?count+"개 계정 순차 실행":"계정을 선택하세요",count>0?TEAL:BG,count>0?WHITE:SUB,
+            footer.setBackgroundColor(WHITE);
+            root.addView(newSeparator());
+            Button start=button(count>0?count+"개 계정 순차 실행":"실행할 계정 선택",count>0?TEAL:PALE,count>0?WHITE:SUB,
                 ()->confirm(accounts.selected()));
             start.setEnabled(count>0);
             footer.addView(start);
             root.addView(footer);
         }
+    }
+
+    private View newSeparator() {
+        View line=new View(this);
+        line.setBackgroundColor(LINE);
+        line.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(1)));
+        return line;
+    }
+
+    private LinearLayout processOverview() {
+        LinearLayout card=surface(0);
+        card.setClipToOutline(true);
+        FrameLayout hero=new FrameLayout(this);
+        hero.setMinimumHeight(dp(120));
+        if (headerArt==null) headerArt=new HeaderArt(getResources());
+        hero.setBackground(headerArt);
+
+        LinearLayout copyRow=row();
+        copyRow.setPadding(dp(16),dp(16),dp(8),dp(16));
+        LinearLayout copy=column(0);
+        copy.setGravity(Gravity.CENTER_VERTICAL);
+        copy.addView(label("STOVE 플레이크샵",CAPTION_SP,0xff295259,true));
+        gap(copy,4);
+        TextView heading=label("계정 자동 처리",TITLE_SP,0xff133239,true);
+        heading.setAccessibilityHeading(true);
+        copy.addView(heading);
+        copyRow.addView(copy,new LinearLayout.LayoutParams(0,-2,3));
+        copyRow.addView(new Space(this),new LinearLayout.LayoutParams(0,1,2));
+        hero.addView(copyRow,new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER_VERTICAL));
+        card.addView(hero,-1,-2);
+
+        LinearLayout steps=row();
+        steps.setPadding(dp(8),dp(8),dp(8),dp(8));
+        String[] names={"미션","슬롯","100 뽑기"};
+        StageGlyph.Kind[] glyphs=StageGlyph.Kind.values();
+        for (int index=0; index<names.length; index++) {
+            if (index>0) {
+                TextView arrow=label("›",SECTION_SP,MUTED,false);
+                arrow.setGravity(Gravity.CENTER);
+                arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                steps.addView(arrow,dp(12),-2);
+            }
+            LinearLayout step=column(0);
+            step.setGravity(Gravity.CENTER);
+            step.addView(new StageGlyph(this,glyphs[index],TEAL),dp(20),dp(20));
+            gap(step,4);
+            TextView name=label(names[index],BODY_SP,INK,true);
+            name.setGravity(Gravity.CENTER);
+            step.addView(name,-1,-2);
+            flex(steps,step);
+        }
+        card.addView(steps);
+        return card;
+    }
+
+    private LinearLayout accountRow(String id,int number,ScrollView scroll) {
+        LinearLayout card=column(12);
+        LinearLayout top=row();
+        CheckBox check=choice("");
+        check.setMinimumWidth(dp(48));
+        check.setChecked(accounts.enabled(id));
+        check.setEnabled(accounts.ready(id));
+        check.setContentDescription(accounts.name(id)+" 실행 선택");
+        check.setOnCheckedChangeListener((view,checked)->{
+            int offset=scroll.getScrollY();
+            accounts.enable(id,checked);
+            dashboard();
+            ScrollView next=(ScrollView)root.getChildAt(0);
+            next.post(()->next.scrollTo(0,offset));
+        });
+        top.addView(check);
+        LinearLayout text=column(0);
+        text.setPadding(0,0,dp(8),0);
+        TextView name=label(number+". "+accounts.name(id),SECTION_SP,INK,true);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        text.addView(name);
+        String latest=accounts.logs(id).optString(0,"");
+        if (!accounts.ready(id)) {
+            text.addView(label("연결 전",CAPTION_SP,SUB,false));
+        } else if (latest.isEmpty()) {
+            text.addView(label("연결됨",CAPTION_SP,TEAL,false));
+        }
+        if (!latest.isEmpty()) {
+            String[] parts=latest.split("\n",3);
+            TextView last=label(parts[0]+(parts.length>1?"\n"+parts[1]:""),CAPTION_SP,SUB,false);
+            last.setMaxLines(3);
+            last.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            text.addView(last);
+        }
+        flex(top,text);
+        boolean ready=accounts.ready(id);
+        top.addView(button(ready?"관리":"로그인",PALE,TEAL,()->{
+            if (ready) menu(id); else login(id);
+        }));
+        if (!ready) {
+            Button more=button("⋯",WHITE,SUB,()->menu(id));
+            more.setMinimumWidth(dp(48));
+            more.setContentDescription(accounts.name(id)+" 관리");
+            top.addView(more);
+        }
+        card.addView(top);
+        card.setOnClickListener(view->menu(id));
+        return card;
     }
 
     private void help() {
@@ -290,15 +421,25 @@ public final class MainActivity extends Activity {
         editing=id;
         accounts.ready(id,false);
         root.removeAllViews();
-        LinearLayout header=column(10), bar=row();
+        LinearLayout header=column(16);
+        LinearLayout bar=row();
+        LinearLayout titles=column(0);
+        titles.addView(label("STOVE 로그인",CAPTION_SP,SUB,true));
+        titles.addView(title(accounts.name(id),TITLE_SP));
+        flex(bar,titles);
         bar.addView(button("닫기",BG,SUB,this::leaveLogin));
-        flex(bar,label(accounts.name(id),16,INK,true));
-        bar.addView(button("샵으로",WHITE,TEAL,()->shop.home()));
-        bar.addView(button("연결 확인",TEAL,WHITE,()->shop.verify()));
         header.addView(bar);
-        TextView host=label("reward.onstove.com",13,SUB,false);
+        gap(header,8);
+        TextView host=label("reward.onstove.com",CAPTION_SP,SUB,false);
         header.addView(host);
+        gap(header,8);
+        LinearLayout actions=row();
+        flex(actions,button("샵으로",PALE,TEAL,()->shop.home()));
+        actions.addView(new Space(this),dp(8),1);
+        flex(actions,button("연결 확인",TEAL,WHITE,()->shop.verify()));
+        header.addView(actions);
         root.addView(header);
+        divider(root);
         FrameLayout panel=new FrameLayout(this);
         flex(root,panel);
         try {
@@ -328,24 +469,29 @@ public final class MainActivity extends Activity {
         if (ids.isEmpty() || queue!=null) return;
         List<String> names=new ArrayList<>();
         for (String id:ids) names.add(accounts.name(id));
-        CheckBox prize=new CheckBox(this);
-        prize.setText("계정별 STOVE 포인트 경품 1회 응모\n사이트에 표시된 플레이크 비용 추가 사용");
-        prize.setTextSize(14);
-        prize.setTextColor(INK);
         LinearLayout box=column(20);
-        box.addView(label(String.join("  →  ",names),16,TEAL,true));
-        box.addView(label("미션과 설문 참여, 보상 수령, 슬롯 최대 5회, 남은 100 플레이크 뽑기를 처리합니다. 뽑기에는 계정당 최대 3,000 플레이크가 사용됩니다.",15,INK,false));
-        gap(box,12);
+        for (int index=0; index<names.size(); index++) {
+            LinearLayout line=row();
+            line.addView(position(index+1));
+            line.addView(new Space(this),dp(8),1);
+            flex(line,label(names.get(index),BODY_SP,INK,true));
+            box.addView(line);
+            gap(box,8);
+        }
+        box.addView(label("미션·설문 보상과 슬롯을 처리한 뒤 남은 100 플레이크 뽑기를 진행합니다. 뽑기에는 계정당 최대 3,000 플레이크가 사용됩니다.",BODY_SP,SUB,false));
+        gap(box,16);
+        divider(box);
+        gap(box,8);
+        CheckBox prize=choice("STOVE 포인트 경품 응모");
         box.addView(prize);
-        gap(box,12);
-        CheckBox background=new CheckBox(this);
-        background.setText("화면 잠금 중에도 실행");
+        box.addView(label("계정당 1회 응모하며, 사이트에 표시된 비용이 추가됩니다.",CAPTION_SP,SUB,false));
+        gap(box,8);
+        CheckBox background=choice("화면 잠금 중에도 실행");
         background.setChecked(true);
-        background.setTextColor(INK);
         box.addView(background);
-        box.addView(label("잠금 실행 준비가 끝나면 전원 버튼으로 화면을 끌 수 있습니다. 화면 유지 모드에서는 앱을 열어 두세요.",13,SUB,false));
+        box.addView(label("‘잠금 실행 중’이 표시되면 화면을 끌 수 있습니다. 화면 유지 모드에서는 앱을 열어 두세요.",CAPTION_SP,SUB,false));
         ScrollView scroll=new ScrollView(this);scroll.addView(box);
-        new AlertDialog.Builder(this).setTitle("실행 순서와 사용량 확인").setView(scroll)
+        new AlertDialog.Builder(this).setTitle("순차 실행 확인").setView(scroll)
             .setNegativeButton("취소",null).setPositiveButton("실행 시작",(d,i)->{
                 results.clear();
                 queue=new RunQueue(ids,prize.isChecked());
@@ -365,7 +511,7 @@ public final class MainActivity extends Activity {
         preparing=true;
         root.removeAllViews();
         LinearLayout box=column(20);
-        box.addView(label("잠금 실행 준비 중",18,INK,true));
+        box.addView(title("잠금 실행 준비 중",TITLE_SP));
         box.addView(button("전체 중지",WHITE,RED,this::stop));
         root.addView(box);
         Intent intent=new Intent(this,RunService.class);
@@ -436,33 +582,62 @@ public final class MainActivity extends Activity {
         accounts.start(id);
         summary="";
         root.removeAllViews();
-        LinearLayout header=column(14), top=row();
-        flex(top,label(run.progress()+"    "+accounts.name(id),18,INK,true));
+        LinearLayout header=column(16);
+        LinearLayout top=row();
+        LinearLayout heading=column(0);
+        heading.setPadding(0,0,dp(8),0);
+        heading.addView(label("순차 실행 · "+run.progress(),CAPTION_SP,SUB,true));
+        heading.addView(title(accounts.name(id),TITLE_SP));
+        flex(top,heading);
         top.addView(button("전체 중지",WHITE,RED,this::stop));
         header.addView(top);
-        TextView stage=label("플레이크샵 연결 중",15,TEAL,true);
-        TextView stats=label("미션 화면을 기다리고 있습니다.",14,SUB,false);
-        header.addView(stage);
-        header.addView(stats);
-        root.addView(header);
-        FrameLayout panel;
+        gap(header,12);
+
+        LinearLayout report=surface(12);
+        TextView stage=label("플레이크샵 연결 중",SECTION_SP,INK,true);
+        TextView stats=label("미션 화면을 기다리고 있습니다.",BODY_SP,SUB,false);
         boolean virtual=backgroundPanel!=null;
-        TextView mode=label(virtual?"잠금 실행 확인 중":"화면 유지 모드 · 앱을 열어 두세요.",14,TEAL,true);
-        header.addView(mode);
+        TextView mode=label(virtual?"잠금 실행 준비 중":"화면 유지 모드 · 앱을 열어 두세요.",CAPTION_SP,TEAL,true);
+        report.addView(stage);
+        gap(report,4);
+        report.addView(stats);
+        gap(report,8);
+        divider(report);
+        gap(report,8);
+        report.addView(mode);
+        header.addView(report);
+        root.addView(header);
+
+        FrameLayout panel;
         if (virtual) {
             panel=backgroundPanel;
-            LinearLayout status=column(18);
-            status.setBackground(fill(INK,20));
-            status.addView(label("계정 처리 순서",16,MINT,true));
-            for (String selected:run.ids()) {
-                String prefix=selected.equals(id)?"진행 중    ":run.finished(selected)?"처리 종료    ":"대기    ";
-                status.addView(label(prefix+accounts.name(selected),15,WHITE,false));
+            LinearLayout status=column(16);
+            status.addView(title("계정 처리 순서",SECTION_SP));
+            gap(status,8);
+            LinearLayout list=surface(0);
+            for (int index=0; index<run.ids().size(); index++) {
+                if (index>0) divider(list);
+                String selected=run.ids().get(index);
+                boolean current=selected.equals(id);
+                LinearLayout entry=row();
+                entry.setPadding(dp(12),dp(12),dp(12),dp(12));
+                if (current) entry.setBackground(fill(PALE,12));
+                entry.addView(position(index+1));
+                entry.addView(new Space(this),dp(8),1);
+                LinearLayout copy=column(0);
+                copy.addView(label(accounts.name(selected),SECTION_SP,INK,current));
+                String state=current?"진행 중":run.finished(selected)?"처리 종료":"대기";
+                copy.addView(label(state,CAPTION_SP,current?TEAL:SUB,current));
+                flex(entry,copy);
+                list.addView(entry);
             }
+            status.addView(list);
             ScrollView scroll=new ScrollView(this);
             scroll.addView(status);
             flex(root,scroll);
         } else {
             panel=new FrameLayout(this);
+            divider(root);
             flex(root,panel);
         }
         Shop.Listener listener=new Shop.Listener() {

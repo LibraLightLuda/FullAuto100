@@ -1,10 +1,10 @@
-# FullAuto100 Android 1.1.0
+# FullAuto100 Android 1.2.0
 
 STOVE 한국어 플레이크샵에서 사용자가 등록한 계정을 위에서부터 하나씩 처리하는 비공식 Android 앱입니다. FullAuto100 5.8.1의 미션, 슬롯, 뽑기 엔진을 사용합니다.
 
 ## 사용 순서
 
-1. Android 9 이상에서 FullAuto100-Android-v1.1.0.apk를 설치합니다. Android 시스템 WebView가 다중 프로필을 지원해야 합니다. 지원하지 않는 기기에서는 연결을 차단합니다.
+1. Android 9 이상에서 FullAuto100-Android-v1.2.0.apk를 설치합니다. Android 시스템 WebView가 다중 프로필을 지원해야 합니다. 지원하지 않는 기기에서는 연결을 차단합니다.
 2. **계정 추가**에서 별명을 입력하고 STOVE 웹 화면에서 직접 로그인합니다. 비밀번호나 인증번호를 별명에 넣지 마세요. 로그인 유지가 필요하면 사이트에서 제공하는 옵션을 사용하세요.
 3. **샵으로**를 눌러 로그인한 계정과 잔액을 확인한 뒤 **연결 확인**을 누릅니다. 계정을 추가할 때마다 별도의 WebView 프로필을 사용합니다. 플레이크샵의 로그인 정보에서 확인한 회원번호를 앱에서 SHA-256 해시로 저장해 중복 연결을 검사합니다. 기존 1.0.0 계정은 업데이트 후 처음 실행할 때 연결 정보를 확인합니다.
 4. 계정 카드를 눌러 순서를 바꾸거나 단독 실행합니다. 체크된 계정만 **순차 실행** 대상입니다. 로그인 관리에 들어갔다면 다시 연결 확인을 누르세요.
@@ -56,3 +56,11 @@ Set-Location android
 원본 npm 검사, Chromium 회귀 검사, 390 × 560 모바일 모의 페이지와 JVM 테스트, Android Lint 및 서명·정렬·내장 엔진 SHA-256 검증을 수행했습니다. 모의 테스트는 외부 요청을 가로채며 실제 플레이크를 사용하지 않습니다.
 
 Chromium 모의 프로필 4개에 회원번호 3개를 사용해 순서와 중복 차단을 확인했습니다. Robolectric에서 가상 화면 생성, 앱 대기 및 복귀, CPU 절전 방지 잠금 해제와 화면 유지 설정을 검사했습니다. 실제 Android 기기의 잠금 상태에서 STOVE 계정별 보상 수령은 검증 전입니다.
+
+화면 개편에는 Damir Sokolovsky의 [Unslop](https://heydamir.design/unslop) 가이드(CC BY 4.0)를 적용했습니다.
+
+### 홈 화면 이미지
+
+앱 전용 이미지를 ImageGen으로 제작했습니다. 앱 리소스는 `app/src/main/res/drawable-nodpi/flake_capsule_hero.webp`에 있습니다.
+
+> Create original wide 2.7:1 3D illustration for the header of a Korean Android utility for Playflake missions and draws. Color reference in words: light aquatic mint and powder blue, pastel pastel lilac, a tiny pale peach accent, with the approachable look of a capsule toy shop. Three small frosted, translucent, round toy capsules, each with an obvious seam. One foreground mint capsule contains a flat ice-blue six-point snowflake made from molded translucent resin; the others have lilac and powder-blue plastic. Group them on the far right 44% against a soft very pale icy aqua RGB 220,245,244 matte stage, left 56% entirely empty with low variation for app text. The objects cast very soft realistic shadows, rounded highlights and contact reflections, with polished creditable material, no glitter, no coin, no metal, no currency, no gambling references, no machine, no holiday gifts, no logo, no UI, no text. Prioritize a clean, bright, small-scale toy-capsule look with readable silhouettes at Android header size. Keep the subject away from top, bottom and right edges, and minimize the number of objects. Original objects and composition, do not reproduce an existing art asset.
