@@ -6,6 +6,11 @@
     <application android:label="FullAuto100" android:icon="@drawable/ic_launcher"
         android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/backup" android:usesCleartextTraffic="false"
         android:theme="@style/Theme.FullAuto100">
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.reports"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/report_paths"/>
+        </provider>
         <service android:name=".RunService" android:exported="false" android:stopWithTask="true"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

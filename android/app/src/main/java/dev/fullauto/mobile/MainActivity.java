@@ -14,7 +14,7 @@ import java.io.IOException;
 import java.util.*;
 
 public final class MainActivity extends Activity {
-    private static final int BG=0xfff3f3ec, WHITE=0xfffbfbf6, INK=0xff202c25,
+    static final int BG=0xfff3f3ec, WHITE=0xfffbfbf6, INK=0xff202c25,
             SUB=0xff505d54, MUTED=0xff647169, LINE=0xffd6ddd4, PALE=0xffe5ece3,
             TEAL=0xff285846, RED=0xff9a4036;
     private static final int CAPTION_SP=13, BODY_SP=14, SECTION_SP=16, TITLE_SP=18;
@@ -22,6 +22,7 @@ public final class MainActivity extends Activity {
     private static final Typeface STRONG=Typeface.create(REGULAR,600,false);
     private Accounts accounts;
     private Shop shop;
+    private StatsScreen stats;
     private RunQueue queue;
     private LinearLayout root;
     private String editing, summary="";
@@ -36,6 +37,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        ReportFile.purge(this,false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -57,27 +59,27 @@ public final class MainActivity extends Activity {
         dashboard();
         checkUpdates(false);
     }
-    private int dp(int units) {return Math.round(units*getResources().getDisplayMetrics().density);}
-    private LinearLayout column(int pad) {
+    int dp(int units) {return Math.round(units*getResources().getDisplayMetrics().density);}
+    LinearLayout column(int pad) {
         LinearLayout box=new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(pad),dp(pad),dp(pad),dp(pad));
         return box;
     }
-    private LinearLayout row() {
+    LinearLayout row() {
         LinearLayout box=column(0);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
         return box;
     }
-    private GradientDrawable fill(int color,int radius) {
+    GradientDrawable fill(int color,int radius) {
         GradientDrawable shape=new GradientDrawable();
         shape.setColor(color);
         shape.setCornerRadius(dp(radius));
         return shape;
     }
 
-    private LinearLayout surface(int padding) {
+    LinearLayout surface(int padding) {
         LinearLayout box=column(padding);
         GradientDrawable paper=fill(WHITE,16);
         paper.setStroke(dp(1),LINE);
@@ -85,7 +87,7 @@ public final class MainActivity extends Activity {
         return box;
     }
 
-    private TextView label(String text,int size,int color,boolean strong) {
+    TextView label(String text,int size,int color,boolean strong) {
         TextView view=new TextView(this);
         view.setText(text);
         view.setTextSize(size);
@@ -101,7 +103,7 @@ public final class MainActivity extends Activity {
         return view;
     }
 
-    private Button button(String title,int color,int fg,Runnable action) {
+    Button button(String title,int color,int fg,Runnable action) {
         Button button=new Button(this);
         button.setAllCaps(false);
         button.setText(title);
@@ -131,7 +133,7 @@ public final class MainActivity extends Activity {
         return check;
     }
 
-    private void divider(LinearLayout parent) {
+    void divider(LinearLayout parent) {
         parent.addView(newSeparator());
     }
 
@@ -152,12 +154,12 @@ public final class MainActivity extends Activity {
         return marker;
     }
 
-    private void flex(LinearLayout parent,View v) {
+    void flex(LinearLayout parent,View v) {
         boolean vertical=parent.getOrientation()==LinearLayout.VERTICAL;
         parent.addView(v,new LinearLayout.LayoutParams(vertical?-1:0,vertical?0:-2,1));
     }
-    private void gap(LinearLayout parent,int height) { parent.addView(new Space(this),-1,dp(height)); }
-    private void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_LONG).show(); }
+    void gap(LinearLayout parent,int height) { parent.addView(new Space(this),-1,dp(height)); }
+    void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_LONG).show(); }
     private void info(String title,String message) {
         new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("닫기",null).show();
     }
@@ -322,6 +324,17 @@ public final class MainActivity extends Activity {
             top.addView(more);
         }
         card.addView(top);
+        if (ready || accounts.hasStats(id)) {
+            Button details=button("계정 정보",PALE,TEAL,()->showStats(id));
+            details.setContentDescription(accounts.name(id)+" 계정 정보");
+            LinearLayout detailRow=row();
+            TextView caption=label(accounts.hasStats(id)?"저장된 기록":"플레이 시간 · 결제",CAPTION_SP,SUB,false);
+            caption.setPadding(dp(8),0,dp(4),0);
+            flex(detailRow,caption);
+            detailRow.addView(details);
+            gap(card,6);
+            card.addView(detailRow);
+        }
         card.setOnClickListener(view->menu(id));
         return card;
     }
@@ -389,9 +402,21 @@ public final class MainActivity extends Activity {
             else { accounts.rename(id,name); dashboard(); }
         });
     }
+    private void showStats(String id) {
+        int offset=root.getChildAt(0).getScrollY();
+        stats=new StatsScreen(this,root,accounts,id,()->{
+            stats=null;
+            dashboard();
+            View list=root.getChildAt(0);
+            list.post(()->list.scrollTo(0,offset));
+        },()->{ stats=null; login(id); });
+        stats.open();
+    }
+
     private void menu(String id) {
         List<String> items=new ArrayList<>();
         if (accounts.ready(id)) items.add("이 계정만 실행");
+        items.add("계정 정보");
         items.add("로그인 관리");
         items.add("최근 5회 기록");
         items.add("별명 변경");
@@ -401,6 +426,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(accounts.name(id)).setItems(items.toArray(new String[0]),(d,index)->{
             switch (items.get(index)) {
                 case "이 계정만 실행" -> confirm(Collections.singletonList(id));
+                case "계정 정보" -> showStats(id);
                 case "로그인 관리" -> login(id);
                 case "최근 5회 기록" -> history(id);
                 case "별명 변경" -> editName(id);
@@ -408,7 +434,7 @@ public final class MainActivity extends Activity {
                 case "아래로 이동" -> {accounts.move(id,1);dashboard();}
                 case "계정 삭제" -> new AlertDialog.Builder(this).setTitle(accounts.name(id)+" 삭제")
                     .setMessage("앱에서 이 계정의 연결과 기록을 지웁니다. 사용 중인 웹 프로필은 앱 프로세스가 다시 시작될 때 삭제됩니다. STOVE 회원 자격은 유지됩니다.")
-                    .setNegativeButton("취소",null).setPositiveButton("삭제",(a,b)->{accounts.delete(id);dashboard();}).show();
+                    .setNegativeButton("취소",null).setPositiveButton("삭제",(a,b)->{accounts.delete(id);ReportFile.purge(this,true);dashboard();}).show();
             }
         }).show();
     }
@@ -450,7 +476,9 @@ public final class MainActivity extends Activity {
         try {
             shop=new Shop(panel,id,false,false,new Shop.Listener() {
                 public String authorize(String member) {
-                    return accounts.bind(id,member,true);
+                    String result=accounts.bind(id,member,true);
+                    if (result.isEmpty() && !accounts.hasStats(id)) ReportFile.purge(MainActivity.this,true);
+                    return result;
                 }
                 public void show(String stage,String ignored) {
                     host.setText(stage);
@@ -716,7 +744,8 @@ public final class MainActivity extends Activity {
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed() { back(); }
     private void back() {
-        if (queue!=null) stop();
+        if (stats!=null) stats.back();
+        else if (queue!=null) stop();
         else if (editing!=null) { if (!shop.back()) leaveLogin(); }
         else finish();
     }
@@ -756,6 +785,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         finishing=true;
+        if (stats!=null) stats.stop();
         if (queue!=null) stop();
         dispose();
         super.onDestroy();

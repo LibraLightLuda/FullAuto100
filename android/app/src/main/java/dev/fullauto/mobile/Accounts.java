@@ -49,8 +49,25 @@ final class Accounts {
                 return "이미 ‘"+name(other)+"’에 연결된 계정입니다.";
             }
         }
-        prefs.edit().putString("member."+id,member).apply();
+        var edit=prefs.edit().putString("member."+id,member);
+        if (!previous.equals(member)) edit.remove("stats."+id);
+        edit.apply();
         return "";
+    }
+    boolean matches(String id,String member) {
+        return order.contains(id) && !member.isEmpty() && member.equals(prefs.getString("member."+id,""));
+    }
+    boolean hasStats(String id) { return prefs.contains("stats."+id); }
+    AccountStats stats(String id) {
+        String data=prefs.getString("stats."+id,null);
+        if (data==null) return null;
+        try { return new AccountStats(data); }
+        catch (JSONException | IllegalArgumentException invalid) { return null; }
+    }
+    boolean saveStats(String id,String member,AccountStats result) {
+        if (!matches(id,member) || !ready(id)) return false;
+        prefs.edit().putString("stats."+id,result.json()).apply();
+        return true;
     }
     void start(String id) { prefs.edit().putString("active",id).apply(); }
     String add(String name) {
@@ -67,7 +84,7 @@ final class Accounts {
     void delete(String id) {
         order.remove(id);
         prefs.edit().putString("order",String.join(",",order)).putBoolean("delete."+id,true)
-            .remove("member."+id).remove("name."+id).remove("enabled."+id).remove("log."+id).remove("ready."+id).apply();
+            .remove("stats."+id).remove("member."+id).remove("name."+id).remove("enabled."+id).remove("log."+id).remove("ready."+id).apply();
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return;
         try {
             if (ProfileStore.getInstance().deleteProfile(id)) prefs.edit().remove("delete."+id).apply();
