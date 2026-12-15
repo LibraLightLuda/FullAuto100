@@ -146,7 +146,7 @@ async function testStoveMissions(source) {
       doc.body.innerHTML = `${(options.h5Flow || options.reopenPost) && !options.noRefresh ? `<button id="refresh" ${refreshLoading ? 'disabled' : ''}><i class="ic-v2-control-refresh-line"></i></button>` : ''}<section id="mission-widget-101"><h1>데일리 미션 참여하고 매일 보상받기!</h1><button id="capsule">캡슐 뽑기</button>
         <div class="stds-box"><p>완료 시 200 플레이크</p><h3>${options.excludedVariant ? '경품\u200b 응모 하 기' : '경품 <span>응모</span>하기'}</h3><button id="excluded">${prizeClaimed ? '받기 완료' : options.excludedClaim ? '받기' : '미션하기'}</button></div>
         <div class="stds-box"><p class="text-xl">이미 끝남</p><span>100 플레이크 받기 완료</span><button id="done">미션하기</button></div>
-        <div class="stds-box"><p>완료 시 100 플레이크</p><p class="text-xl">첫 미션</p><button id="a" ${options.lateEnable && clock < 5000 ? 'disabled' : ''}>${label(aStatus)}</button></div>
+        <div class="stds-box"><p>완료 시 100 플레이크</p><p class="text-xl">첫 미션</p><button id="a" ${options.lateEnable && clock < (options.enableAt || 5000) ? 'disabled' : ''}>${label(aStatus)}</button></div>
         <div class="stds-box"><p>완료 시 100 플레이크</p><p class="text-xl">두 번째 미션</p><button id="b">${label(bStatus)}</button></div>
         </section>
         ${options.loadingRace ? `<section><h2>위클리 미션 참여하고 보상받기!</h2><div class="stds-box"><p class="text-xl">먼저 로드된 주간 미션</p><button id="weekly">${weeklyDone ? '받기 완료' : '미션하기'}</button></div></section>` : ''}
@@ -248,7 +248,7 @@ async function testStoveMissions(source) {
       doc.body.innerHTML = '<button id="missions">미션</button>'; prepare();
       bind('missions', () => { note('missions-tab'); location.pathname = '/ko'; renderMissionRoute(); });
     }
-    if (options.lateEnable) fakeTimeout(() => { if (phase === 'missions') renderMissions(); }, 5000);
+    if (options.lateEnable) fakeTimeout(() => { if (phase === 'missions') renderMissions(); }, options.enableAt || 5000);
     const log = { log(message) { if (message.startsWith('STOVE_AUDIT_JSON ')) auditOutputs.push(JSON.parse(message.slice('STOVE_AUDIT_JSON '.length))); if (message === '실행 결과: window.stove100') finished(); }, warn() {}, error() {},
       table(rows) { summaries.push(rows.map(row => ({ ...row }))); } };
     const execute = () => new Function('window','document','location','Date','setTimeout','console','URL','performance','PerformanceObserver','clearTimeout',source)(win,doc,location,{now:()=>clock},fakeTimeout,log,URL,{now:()=>clock},FixturePerformanceObserver,fakeClearTimeout);
@@ -270,7 +270,7 @@ async function testStoveMissions(source) {
   }
   const count = (r, name) => r.calls.filter(x => x.name === name).length;
   let r = await run();
-  assert(r.state.version === 'v5.7-github-updates' && r.state.status === 'complete', 'response-driven run completes: '+JSON.stringify(r.state));
+  assert(r.state.version === 'v5.8.1-slots' && r.state.status === 'complete', 'response-driven run completes: '+JSON.stringify(r.state));
   assert(r.state.failures.length === 0, 'successful items excluded from failure log');
   for (const name of ['a','claim:a','b','claim:b','post','choice','submit']) assert(count(r,name) === 1, 'exactly once: ' + name);
   assert(r.state.pending.length === 0 && r.state.missionResults.length === 4 && r.state.missionResults.every(x=>x.received), 'each reward confirmed');
@@ -294,6 +294,7 @@ async function testStoveMissions(source) {
   r = await run({allDone:true}); assert(r.state.missionResults.length===0, 'all completed skip');
   r = await run({excludedClaim:true}); assert(count(r,'excluded')===1 && r.state.missionResults.some(x=>x.label.includes('경품')&&x.received), 'ready prize reward is claimed without entry');
   r = await run({lateEnable:true}); assert(count(r,'a')===1 && count(r,'claim:a')===1, 'wait for enabled fresh button');
+  r = await run({lateEnable:true, enableAt:14000}); assert(r.state.status==='complete' && count(r,'a')===1 && count(r,'claim:a')===1,'late mission control is acquired only once');
   r = await run({claimOnly:true}); assert(!count(r,'a') && count(r,'claim:a')===1, 'already receivable claim without visit');
   r = await run({noReward:true}); assert(r.state.status==='partial' && r.state.pending.includes('첫미션') && count(r,'b')===1 && !count(r,'claim:a'), 'unmet mission reported without false receipt');
   assert(r.state.failures.length===1 && r.state.failures[0].서버코드===6020 && /조건 미충족/.test(r.state.failures[0].사유), 'condition failure includes server response code');

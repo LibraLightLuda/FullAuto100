@@ -10,9 +10,10 @@ using System.Security.Cryptography;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 [assembly: AssemblyTitle("FullAuto100 설치")]
-[assembly: AssemblyFileVersion("5.7.0.0")]
+[assembly: AssemblyFileVersion("5.8.1.0")]
 
 internal static class Setup
 {
@@ -28,6 +29,7 @@ internal static class Setup
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         var defaultFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FullAuto100", "extension");
+        var initialFolder = defaultFolder;
         var savedPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FullAuto100", "install-path.txt");
         if (File.Exists(savedPath)) {
             try { defaultFolder = NormalizeDestination(File.ReadAllText(savedPath)); } catch { }
@@ -38,89 +40,98 @@ internal static class Setup
         var version = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadBundledManifest())["version"].ToString();
         using (var form = new Form {
             Text = "FullAuto100 설치", StartPosition = FormStartPosition.CenterScreen,
-            ClientSize = new Size(640, 535), MinimumSize = new Size(605, 500),
+            ClientSize = new Size(640, 490), MinimumSize = new Size(605, 450),
             Font = new Font("Malgun Gothic", 10), AutoScaleMode = AutoScaleMode.Font
         })
         {
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, AutoScroll = true, Padding = new Padding(18) };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             var heading = new Label { Text = "FullAuto100", AutoSize = true, Font = new Font(form.Font, FontStyle.Bold) };
-            var note = new Label {
-                AutoSize = true, MaximumSize = new Size(540, 0),
-                Text = "1단계 · 설치 폴더 선택\n경로를 직접 입력하거나 ‘폴더 찾기’를 누르세요. 빈 폴더나 기존 FullAuto100 폴더를 선택할 수 있습니다."
-            };
             var path = new TextBox { Text = defaultFolder, Dock = DockStyle.Top, AccessibleName = "설치 폴더 경로" };
+            var folderLabel = new Label { AutoSize = true, MaximumSize = new Size(540, 0), Text = defaultFolder };
             var guide = new Label {
                 AutoSize = true, MaximumSize = new Size(540, 0),
-                Text = "2단계 · 크롬에 처음 등록\n" +
-                       "① ‘관리 주소 복사’를 누르고 크롬 주소창에 붙여 넣은 뒤 Enter를 누릅니다.\n" +
-                       "② 개발자 모드를 켜고 ‘압축해제된 확장 프로그램을 로드합니다’를 누릅니다.\n" +
-                       "③ 이 창에서 ‘설치 경로 복사’를 누릅니다. 크롬의 폴더 선택창에서 Alt+D → Ctrl+V → Enter로 이동한 뒤 ‘폴더 선택’을 누릅니다.\n" +
-                       "④ 목록에서 FullAuto100 " + version + "을 확인합니다. 퍼즐 아이콘에서 고정할 수 있습니다.\n\n" +
-                       "같은 폴더를 이미 등록했다면 자동 처리를 중지한 뒤 파일을 설치하고, 크롬 목록에서 기존 항목을 새로고침하세요."
+                Text = "처음 등록 · 크롬에서 개발자 모드를 켜고 ‘압축해제된 확장 프로그램을 로드합니다’를 누르세요. " +
+                       "폴더 선택창에서 Alt+D → Ctrl+V → Enter를 누른 뒤 ‘폴더 선택’을 누릅니다.\n\n" +
+                       "업데이트 · 자동 처리를 중지한 상태에서 설치하고, 크롬 목록의 FullAuto100 항목에서 새로고침(↻)을 누르세요.\n\n" +
+                       "등록 후 목록에 표시되는 버전은 " + version + "입니다."
             };
-            var setupActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
-            var registerActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
+            var custom = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Dock = DockStyle.Top, Visible = false };
+            var customActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
+            var registerActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Visible = false };
             var browse = new Button { Text = "폴더 찾기", AutoSize = true };
             var reset = new Button { Text = "기본 경로", AutoSize = true };
-            var install = new Button { Text = "선택한 폴더에 설치", AutoSize = true };
-            var copyAddress = new Button { Text = "관리 주소 복사", AutoSize = true };
-            var copyFolder = new Button { Text = "설치 경로 복사", AutoSize = true, Enabled = false };
-            var open = new Button { Text = "설치 폴더 열기", AutoSize = true, Enabled = false };
-            var status = new Label { Text = "설치 경로를 확인하고 파일을 준비하세요.", AutoSize = true, MaximumSize = new Size(540, 0) };
+            var change = new Button { Text = "설치 폴더 변경", AutoSize = true };
+            var install = new Button { Text = "설치하고 크롬 열기", AutoSize = true, Font = new Font(form.Font, FontStyle.Bold), Padding = new Padding(8, 5, 8, 5), Anchor = AnchorStyles.Left };
+            var openChrome = new Button { Text = "크롬 확장 관리 다시 열기", AutoSize = true };
+            var copyFolder = new Button { Text = "설치 경로 복사", AutoSize = true };
+            var status = new Label {
+                Text = "버튼을 누르면 파일을 설치하고 폴더 경로를 복사한 뒤 크롬 확장 관리를 엽니다.",
+                AutoSize = true, MaximumSize = new Size(540, 0)
+            };
             var updateLabel = new Label { Text = "v" + version + " · 최신 버전 확인 중…", AutoSize = true, MaximumSize = new Size(540, 0) };
             var update = new Button { Text = "최신 버전 확인", AutoSize = true };
             LatestRelease latest = null;
-            setupActions.Controls.AddRange(new Control[] { browse, reset, install });
-            registerActions.Controls.AddRange(new Control[] { copyAddress, copyFolder, open });
-            foreach (Control control in new Control[] { heading, note, path, setupActions, status, guide, registerActions, updateLabel, update }) layout.Controls.Add(control);
+            string installedFolder = null;
+            customActions.Controls.AddRange(new Control[] { browse, reset });
+            custom.Controls.Add(path);
+            custom.Controls.Add(customActions);
+            registerActions.Controls.AddRange(new Control[] { openChrome, copyFolder });
+            foreach (Control control in new Control[] { heading, folderLabel, change, custom, install, status, guide, registerActions, updateLabel, update })
+                layout.Controls.Add(control);
             form.Controls.Add(layout);
             form.AcceptButton = install;
-            reset.Click += delegate { path.Text = defaultFolder; };
+            form.ActiveControl = install;
+            path.TextChanged += delegate { folderLabel.Text = path.Text; };
+            change.Click += delegate {
+                custom.Visible = !custom.Visible;
+                change.Text = custom.Visible ? "경로 변경 접기" : "설치 폴더 변경";
+                if (custom.Visible) { path.Focus(); path.SelectAll(); }
+            };
+            reset.Click += delegate { path.Text = initialFolder; };
             browse.Click += delegate {
                 using (var dialog = new FolderBrowserDialog {
-                    Description = "manifest.json을 저장할 설치 폴더를 선택하세요.",
+                    Description = "FullAuto100 설치 폴더를 선택하세요.",
                     SelectedPath = Directory.Exists(path.Text) ? path.Text : defaultFolder,
                     ShowNewFolderButton = true
                 })
                     if (dialog.ShowDialog(form) == DialogResult.OK) path.Text = dialog.SelectedPath;
             };
+            Action openRegistration = () => {
+                bool copied = CopyText(form, installedFolder);
+                try {
+                    OpenChromeExtensions();
+                    status.Text = copied
+                        ? "파일 설치 완료 · 크롬에서 등록 또는 새로고침을 마치세요. 폴더 경로를 복사했습니다."
+                        : "파일 설치 완료 · 위에 표시된 폴더 경로를 선택해 크롬 등록을 마치세요.";
+                } catch (Exception error) {
+                    status.Text = "파일 설치 완료 · 크롬 주소창에서 chrome://extensions/를 직접 여세요.\n" + error.Message;
+                }
+            };
             install.Click += delegate {
                 try {
-                    var folder = NormalizeDestination(path.Text);
-                    Install(folder);
-                    path.Text = folder;
-                    try {
-                        Directory.CreateDirectory(Path.GetDirectoryName(savedPath));
-                        File.WriteAllText(savedPath, folder);
-                    } catch { }
-                }
-                catch (Exception error) {
+                    installedFolder = InstallAndRemember(path.Text, savedPath);
+                    path.Text = installedFolder;
+                } catch (Exception error) {
                     MessageBox.Show(form, "파일 설치에 실패했습니다.\n" + error.Message, form.Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
                 }
-                status.Text = "파일 준비 완료 · 아래 크롬 등록 단계를 진행하세요.";
-                copyFolder.Enabled = open.Enabled = true;
-                path.ReadOnly = true;
-                browse.Enabled = reset.Enabled = install.Enabled = false;
+                registerActions.Visible = true;
+                change.Enabled = install.Enabled = false;
+                custom.Visible = false;
                 form.AcceptButton = null;
+                openRegistration();
             };
-            copyAddress.Click += delegate {
-                if (CopyText(form, ChromeExtensions)) status.Text = "관리 주소를 복사했습니다. 크롬 주소창에 붙여 넣으세요.";
-            };
+            openChrome.Click += delegate { openRegistration(); };
             copyFolder.Click += delegate {
-                if (CopyText(form, path.Text)) status.Text = "설치 경로를 복사했습니다. 크롬의 폴더 선택창 주소줄에 붙여 넣으세요.";
-            };
-            open.Click += delegate {
-                try { Process.Start(new ProcessStartInfo(path.Text) { UseShellExecute = true }); }
-                catch (System.ComponentModel.Win32Exception error) { MessageBox.Show(form, error.Message, form.Text); }
+                if (CopyText(form, installedFolder)) status.Text = "설치 경로를 복사했습니다. 크롬의 폴더 선택창 주소줄에 붙여 넣으세요.";
             };
             Func<Task> check = async () => {
                 update.Enabled = false;
                 try {
                     latest = await Task.Run(() => GetLatest());
                     bool available = new Version(latest.Version) > new Version(version);
-                    updateLabel.Text = available ? "새 버전 " + latest.Version + " 사용 가능" : "v" + version + " · 최신 버전입니다.";
+                    updateLabel.Text = available ? "새 버전 " + latest.Version + " 사용 가능" : "v" + version + " · 새 업데이트 없음";
                     update.Text = available ? "최신 설치 파일 받고 열기" : "최신 버전 확인";
                     if (!available) latest = null;
                 } catch (Exception error) {
@@ -146,6 +157,49 @@ internal static class Setup
             };
             Application.Run(form);
         }
+    }
+
+    internal static string InstallAndRemember(string input, string savedPath)
+    {
+        var folder = NormalizeDestination(input);
+        Install(folder);
+        try {
+            Directory.CreateDirectory(Path.GetDirectoryName(savedPath));
+            File.WriteAllText(savedPath, folder);
+        } catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return folder;
+    }
+
+    private static void OpenChromeExtensions()
+    {
+        var executable = FindChromeExecutable();
+        if (executable == null) throw new FileNotFoundException("설치된 Google Chrome을 찾을 수 없습니다.");
+        Process.Start(new ProcessStartInfo(executable, ChromeExtensions) { UseShellExecute = false });
+    }
+
+    internal static string FindChromeExecutable()
+    {
+        const string appPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe";
+        foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine }) {
+            using (var key = hive.OpenSubKey(appPath)) {
+                var executable = key == null ? null : key.GetValue(null) as string;
+                if (IsChromeExecutable(executable)) return executable;
+            }
+        }
+        foreach (var root in new[] { Environment.SpecialFolder.LocalApplicationData,
+                                     Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 }) {
+            var folder = Environment.GetFolderPath(root);
+            if (String.IsNullOrEmpty(folder)) continue;
+            var executable = Path.Combine(folder, "Google", "Chrome", "Application", "chrome.exe");
+            if (IsChromeExecutable(executable)) return executable;
+        }
+        return null;
+    }
+
+    private static bool IsChromeExecutable(string path) {
+        return !String.IsNullOrEmpty(path) && Path.IsPathRooted(path) && File.Exists(path) &&
+               String.Equals(Path.GetFileName(path), "chrome.exe", StringComparison.OrdinalIgnoreCase);
     }
 
     private sealed class TimedClient : WebClient

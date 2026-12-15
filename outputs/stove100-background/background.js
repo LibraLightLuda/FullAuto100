@@ -28,8 +28,8 @@ function save(value) {
     const timeline = previous?.timeline || [];
     const current = value.missionResults?.find(record => record.status === 'running');
     const step = { status: value.status || 'running', phase: value.phase,
-      mission: current?.label, retries: current?.retries?.length, draws: value.completed, error: value.error };
-    if (JSON.stringify(timeline.at(-1)?.step) !== JSON.stringify(step)) timeline.push({ at: value.updatedAt, step });
+      screen: value.screenRetry?.label, attempt: value.screenRetry?.attempt, mission: current?.label, retries: current?.retries?.length, slots: value.slots?.completed, slotStatus: value.slots?.status, draws: value.completed, error: value.error };
+    if (!timeline.length || Object.keys(step).some(key => timeline.at(-1).step[key] !== step[key])) timeline.push({ at: value.updatedAt, step });
     const record = { ...value, timeline,
       missionResults: value.missionResults?.map(({ key, ...result }) => result) };
     await chrome.storage.local.set({ lastRun: value,
@@ -141,7 +141,7 @@ async function start(preferredTabId, options = {}) {
   starting = true;
   openingCancelled = false;
   const attempt = { runId: crypto.randomUUID(), startedAt: new Date().toISOString(),
-    version: 'v5.7-github-updates', running: true, status: 'running', phase: 'opening',
+    version: 'v5.8.1-slots', running: true, status: 'running', phase: 'opening',
     options: { enterStovePoints: options?.enterStovePoints === true } };
   try {
     await recoverInterrupted(true);
@@ -182,7 +182,7 @@ async function run(tabId, options, attempt) {
     if (!ready) throw new Error('크롬이 백그라운드 실행 준비를 허용하지 않았습니다.');
     await command(s, 'Runtime.addBinding', { name: s.binding });
     await evaluate(s, '(' + installBridge.toString() + ')(' + JSON.stringify(s.binding) + ',' + JSON.stringify(options) + ')');
-    await status(s, { running: true, status: 'running', phase: 'preparing', step: 'missions', version: 'v5.7-github-updates' });
+    await status(s, { running: true, status: 'running', phase: 'preparing', step: 'missions', version: 'v5.8.1-slots' });
     const source = await (await fetch(chrome.runtime.getURL('engine.js'))).text();
     await evaluate(s, source);
     // The extension watchdog is outside the page's throttled timer queue.

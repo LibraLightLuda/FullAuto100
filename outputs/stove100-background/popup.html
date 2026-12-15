@@ -56,7 +56,7 @@
 </head>
 <body>
 <header>
-  <div><h1>FullAuto100</h1><p class="hint">미션 보상 · 100 플레이크 뽑기</p></div>
+  <div><h1>FullAuto100</h1><p class="hint">미션 보상 · 오늘의 슬롯 · 캡슐 뽑기</p></div>
   <span class="badge" id="status" role="status">대기</span>
 </header>
 <main class="cards" aria-label="자동 처리 진행률">
@@ -64,6 +64,7 @@
     <div class="row"><div class="card-head"><span class="step" aria-hidden="true">1</span><h2 id="mission-title">미션 보상</h2></div><span class="count" id="mission-count">—</span></div>
     <progress id="mission-bar" aria-labelledby="mission-title" value="0"></progress>
     <p class="hint" id="mission-note">수령할 항목 확인 대기</p>
+    <p class="hint" id="slot-note" hidden></p>
   </section>
   <section class="card" id="draw-card">
     <div class="row"><div class="card-head"><span class="step" aria-hidden="true">2</span><h2 id="draw-title">캡슐 뽑기</h2></div><span class="count" id="draw-count">—</span></div>
@@ -83,7 +84,7 @@
 <section id="completion" hidden>
   <span class="badge" data-status="complete">완료 ✓</span>
   <h1>오늘 자동 처리가 끝났습니다</h1>
-  <p class="hint">처리 대상 미션과 오늘의 캡슐 뽑기 30회, 받을 수 있는 누적 보상 확인을 마쳤습니다.</p>
+  <p class="hint">미션과 슬롯 참여권, 캡슐 뽑기 30회 및 누적 보상 확인을 마쳤습니다.</p>
   <button id="close-completion">닫기</button>
 </section>
 <script src="popup.js"></script>

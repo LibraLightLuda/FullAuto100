@@ -36,7 +36,16 @@ class Probe {
         var parse = app.GetMethod("ParseLatest",flags);
         var verify = app.GetMethod("VerifyDownload",flags);
         var folder = Path.Combine(args[1], "한글 사용자 경로", "extension");
-        install.Invoke(null,new object[]{folder});
+        var remember = app.GetMethod("InstallAndRemember",flags);
+        var savedPath = Path.Combine(args[1], "config", "install-path.txt");
+        Require((string)remember.Invoke(null, new object[]{folder, savedPath})==folder,"Setup returned a different path");
+        Require(File.ReadAllText(savedPath)==folder,"Setup did not remember the path");
+        var detect = app.GetMethod("FindChromeExecutable",flags);
+        var chrome = (string)detect.Invoke(null,null);
+        if (chrome != null) {
+            Require(File.Exists(chrome) && Path.GetFileName(chrome).Equals("chrome.exe", StringComparison.OrdinalIgnoreCase), "Invalid Chrome executable");
+            Console.WriteLine("PASS: installed Chrome executable found");
+        }
         Require(Directory.GetFiles(folder).Length==8,"Wrong payload count");
         foreach(var file in Directory.GetFiles(args[2]))
             Require(File.ReadAllBytes(file).SequenceEqual(File.ReadAllBytes(Path.Combine(folder,Path.GetFileName(file)))),"Payload mismatch");

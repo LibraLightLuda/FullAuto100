@@ -1,5 +1,5 @@
 // 무인 실행: FullAuto100 확장 기능에서 '자동 처리 시작'.
-// v5.5: 캡슐 결과 정리, 누적 보상 수령, 완료 창.
+// v5.8.1 · 미션 → 오늘의 슬롯 → 캡슐 뽑기
 // 중지: window.stove100.stop() · 실행 버전: window.stove100.version
 void (async () => {
   'use strict';
@@ -14,7 +14,7 @@ void (async () => {
 
   const state = window.stove100 = {
     running: true, stopped: false, completed: 0, clicks: 0, rewards: [],
-    version: 'v5.7-github-updates', phase: 'preparing', step: 'missions', missionResults: [], responses: [], refreshChecks: [], failures: [],
+    recoveries: [], version: 'v5.8.1-slots', phase: 'preparing', step: 'missions', missionResults: [], responses: [], refreshChecks: [], failures: [],
     popupOpened: 0, popupClosed: 0, untrackedPopups: 0, focusWaitMs: 0,
     stop() { this.stopped = true; activeAction?.wake?.(); }
   };
@@ -47,11 +47,6 @@ void (async () => {
     if (limit !== 30 || done < 0 || done > limit) throw new Error('일일 횟수 표시가 예상과 다릅니다.');
     return done;
   };
-  const count = () => {
-    const value = readCount();
-    if (value === null) throw new Error('오늘 뽑기 횟수를 읽지 못했습니다. 클릭하지 않습니다.');
-    return value;
-  };
   const balance = () => {
     const el = [...document.querySelectorAll('span.whitespace-nowrap.block.overflow-ellipsis')]
       .find(el => visible(el) && /^[\d,]+$/.test(text(el)));
@@ -65,6 +60,7 @@ void (async () => {
       throw new Error('페이지가 변경되어 중지했습니다.');
     }
   };
+  class ScreenTimeout extends Error {}
   const waitFor = async (read, description, timeout = 15000) => {
     let deadline = Date.now() + timeout;
     let pausedFocusMs = state.focusWaitMs;
@@ -74,12 +70,12 @@ void (async () => {
         await waitForeground(activeAction, deadline);
         deadline += state.focusWaitMs - pausedFocusMs; pausedFocusMs = state.focusWaitMs;
       }
-      if (Date.now() >= deadline) break;
       const value = read();
       if (value) return value;
+      if (Date.now() >= deadline) break;
       await (activeAction ? waitAction(activeAction, 150) : sleep(150));
     }
-    throw new Error(`${description} 대기 시간 초과. 중복 차감을 막기 위해 재클릭하지 않습니다.`);
+    throw new ScreenTimeout(`${description} 대기 시간 초과. 중복 차감을 막기 위해 재클릭하지 않습니다.`);
   };
   const findButton = () => {
     const buttons = [...document.querySelectorAll('button')].filter(visible);
@@ -186,21 +182,66 @@ void (async () => {
   const goTab = async (label, path, phase, ready) => {
     state.phase = 'navigating';
     console.log('[화면 준비] ' + label);
-    if (!path.test(location.pathname)) {
+    const select = async (name, route) => {
       const tab = await waitFor(() => {
-        const matches = [...document.querySelectorAll('button,a,[role="tab"]')].filter(el => enabled(el) && text(el) === label);
-        if (matches.length > 1) throw new Error(label + ' 탭이 여러 개라 중지했습니다.');
+        if (!activeAction && state.missionsReady && dismissReceipt()) return null;
+        if (route.test(location.pathname)) return true;
+        const matches = [...document.querySelectorAll('button,a,[role="tab"]')].filter(el => enabled(el) && text(el) === name);
+        if (matches.length > 1) throw new Error(name + ' 탭이 여러 개라 중지했습니다.');
         return matches[0];
-      }, label + ' 탭');
-      await click(tab);
+      }, name + ' 탭');
+      check();
+      if (tab !== true && !route.test(location.pathname)) await click(tab);
+    };
+    // Only the initial mission view and the handoff to draws may be remounted.
+    // Never navigate away from an in-flight claim, prize entry or draw.
+    const attempts = !activeAction && !state.clicks ? 3 : 1;
+    const read = () => {
+      if (!activeAction && state.missionsReady && dismissReceipt()) return null;
+      return path.test(location.pathname) && ready();
+    };
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        await select(label, path);
+        const result = await waitFor(read, label + ' 화면 데이터');
+        state.phase = phase;
+        delete state.screenRetry;
+        console.log('[화면 준비 완료] ' + label);
+        return result;
+      } catch (error) {
+        check();
+        if (!(error instanceof ScreenTimeout) || attempt === attempts ||
+          !/^\/ko(?:\/event|\/)?$/.test(location.pathname)) throw error;
+        const onTarget = path.test(location.pathname);
+        const remount = onTarget && attempt === 2 && !dialogPanels().length;
+        state.screenRetry = { label, attempt: attempt + 1, path: location.pathname,
+          action: !onTarget ? '탭 다시 선택' : remount ? '화면 다시 열기' : '데이터 재확인' };
+        state.recoveries.push({ ...state.screenRetry, atMs: Date.now(), reason: error.message });
+        if (remount && !read()) {
+          const back = phase === 'draws' ? /^\/ko\/?$/ : /^\/ko\/event$/;
+          await select(phase === 'draws' ? '미션' : '캡슐뽑기', back);
+          await waitFor(() => back.test(location.pathname), '화면 복구용 탭 이동');
+        }
+      }
     }
-    const result = await waitFor(() => path.test(location.pathname) && ready(), label + ' 화면 데이터');
-    state.phase = phase;
-    console.log('[화면 준비 완료] ' + label);
-    return result;
   };
   const alreadyReceived = message => /이미.{0,24}(?:받은|받았|받으셨|수령했|수령한|수령하였|수령하셨|수령완료|지급된|완료한|완료된)/.test(normalize(message));
   const receiptText = message => /플레이크.*(?:지급되었습니다|획득완료|받았습니다|수령했습니다)/.test(normalize(message));
+  // Receipt dialogs can arrive after the final mission card has already updated.
+  // Dismiss only proven receipts, without attributing them to the next mission.
+  const dismissReceipt = () => {
+    const panels = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],.stds-dialog-panel,[id*="stds-dialog"]')].filter(visible);
+    for (const panel of panels) {
+      if (!panel.querySelector('.flakeshop-alert-receive_complete') && !receiptText(panel.innerText)) continue;
+      const controls = buttons(panel).filter(enabled);
+      if (controls.length !== 1 || text(controls[0]) !== '확인' || confirmed.has(controls[0])) continue;
+      check();
+      confirmed.add(controls[0]);
+      controls[0].click();
+      return true;
+    }
+    return false;
+  };
   const autoConfirm = () => {
     if (!activeAction || activeAction.raffle) return;
     const dialogs = [...document.querySelectorAll(
@@ -547,12 +588,20 @@ void (async () => {
   };
   const clickFresh = async (getCard, pick) => {
     let deadline = Date.now() + 10000;
+    let extended = false;
     let pausedFocusMs = state.focusWaitMs;
     while (true) {
       await waitForeground(activeAction);
       deadline += state.focusWaitMs - pausedFocusMs; pausedFocusMs = state.focusWaitMs;
-      if (Date.now() >= deadline) break;
       const card = getCard();
+      if (Date.now() >= deadline) {
+        // A loading card has not dispatched anything. Give it time to remount,
+        // but never bypass an overlay or submit an already dispatched action.
+        if (extended || enabled(pick(card)) || ![pickGo, pickClaim].includes(pick)) break;
+        extended = true;
+        deadline += 20000;
+        state.recoveries.push({ label: activeAction.record.label, action: '미션 버튼 재확인', atMs: Date.now() });
+      }
       check(); autoConfirm();
       if (card && (done(card) || excluded(card))) return false;
       const button = pick(card);
@@ -798,6 +847,109 @@ void (async () => {
     const matches = buttons(panel).filter(button => enabled(button) && text(button) === label);
     return matches.length === 1 ? matches[0] : null;
   };
+  // The entry button only opens the slot. Only the numbered dialog button uses a ticket.
+  const slotEntry = () => {
+    const sections = [...document.querySelectorAll('section.slot-entry')].filter(visible);
+    if (sections.length !== 1) return null;
+    const section = sections[0], label = text(section);
+    const daily = label.match(/(\d+)\/(\d+)데일리미션달성/);
+    const tickets = label.match(/오늘의슬롯참여권(\d+)\/(\d+)슬롯보상보기/);
+    const remaining = tickets ? Number(tickets[1]) : null;
+    const complete = !!daily && Number(daily[2]) > 0 && Number(daily[1]) === Number(daily[2]);
+    const exhausted = remaining === 0 || /오늘의슬롯참여권완료|내일다시참여해주세요/.test(label);
+    const button = dialogButton(section, '슬롯당기기');
+    return { complete, exhausted, remaining,
+      button: complete && remaining > 0 && remaining <= Number(tickets[2]) && !exhausted ? button : null };
+  };
+  const slotPanel = () => {
+    const panels = [...document.querySelectorAll('.stds-dialog-panel')].filter(panel =>
+      visible(panel) && panel.querySelector('.slot-dialog__reels'));
+    return panels.length === 1 ? panels[0] : null;
+  };
+  const slotControl = () => {
+    const panel = slotPanel();
+    if (!panel) return null;
+    const matches = [...panel.querySelectorAll('button')].filter(b => visible(b) && /^슬롯당기기\d+$/.test(text(b)));
+    if (matches.length !== 1) return null;
+    const button = matches[0];
+    return { button, remaining: Number(text(button).slice('슬롯당기기'.length)) };
+  };
+  const runSlots = async () => {
+    const slots = state.slots = { status: 'checking', clicks: 0, completed: 0, target: 0 };
+    let entry = slotEntry();
+    if (!entry && !slotPanel()) { slots.status = 'absent'; return; }
+    // Mission receipt and the slot widget can update on separate renders.
+    const deadline = Date.now() + (entry?.complete ? 15000 : 3000);
+    while (entry && !entry.exhausted && !entry.button && Date.now() < deadline) {
+      check();
+      dismissReceipt();
+      await sleep(150);
+      entry = slotEntry();
+    }
+    check();
+    if (!entry?.button || !state.missionsReady || balance() === null) {
+      slots.status = entry?.exhausted ? 'exhausted' : 'unavailable';
+      return;
+    }
+    slots.target = Math.min(5, entry.remaining);
+    slots.remaining = entry.remaining;
+    slots.status = 'running';
+    try {
+      if (!slotPanel()) {
+        const open = await waitFor(() => {
+          dismissReceipt();
+          const current = slotEntry();
+          if (!current?.button || current.remaining !== slots.remaining) return false;
+          reveal(current.button);
+          return unobstructed(current.button) && current.button;
+        }, '슬롯 참여권 확인');
+        check();
+        await click(open);
+      }
+      while (slots.completed < slots.target) {
+        const button = await waitFor(() => {
+          const current = slotControl();
+          if (!current || !enabled(current.button) || current.button.closest('[inert]')) return false;
+          if (current.remaining !== slots.remaining) throw new Error('슬롯 참여권 표시가 달라 추가로 당기지 않습니다.');
+          reveal(current.button);
+          return unobstructed(current.button) && current.button;
+        }, '슬롯 당기기 준비', 30000);
+        check();
+        const before = slots.remaining;
+        slots.clicks++;
+        await click(button);
+        await waitFor(() => {
+          const current = slotControl();
+          if (!current) {
+            const updated = slotEntry();
+            return before === 1 && !slotPanel() && updated?.exhausted;
+          }
+          if (current.remaining === before) return false;
+          if (current.remaining !== before - 1) throw new Error('슬롯 참여권이 예상과 다르게 변경되었습니다.');
+          return true;
+        }, '슬롯 참여권 1장 사용 확인', 45000);
+        slots.remaining--;
+        slots.completed++;
+      }
+      slots.status = 'complete';
+    } catch (error) {
+      check();
+      slots.status = 'unconfirmed';
+      slots.error = error.message;
+      addFailure('오늘의 슬롯', '슬롯 당기기', error.message);
+    }
+    if (slotPanel()) {
+      const close = await waitFor(() => {
+        const panel = slotPanel();
+        if (!panel) return true;
+        const button = panel.querySelector('button.stds-dialog-header-close-btn');
+        return enabled(button) && !button.closest('[inert]') && button;
+      }, '슬롯 결과 애니메이션 종료', 30000);
+      if (close !== true) await click(close);
+      await waitFor(() => !slotPanel(), '슬롯 결과창 닫기');
+    }
+  };
+
   const closeDrawResults = async () => {
     for (let i = 0; resultPanel(); i++) {
       if (i >= 30) throw new Error('캡슐 결과창이 닫히지 않았습니다.');
@@ -854,6 +1006,8 @@ void (async () => {
     console.log('[STOVE 100] ' + state.version);
     if (!background) console.warn('[실행 방식] 일반 스니펫은 백그라운드 완료를 보장하지 않습니다. 무인 실행은 FullAuto100 확장 기능에서 시작하세요.');
     await runMissions();
+    state.step = 'slots';
+    await runSlots();
     state.step = 'draws';
     const drawScreen = await goTab('캡슐뽑기', /^\/ko\/event$/, 'draws', () => {
       const value = readCount();
@@ -866,32 +1020,43 @@ void (async () => {
     await closeDrawResults();
     console.log(`[100 뽑기] 오늘 ${startCount}/30회, 이번 실행 최대 ${target}회`);
     if (!target) console.log('[100 뽑기] 오늘 뽑기는 이미 완료됐습니다.');
-    if (target && balance() === null) throw new Error('뽑기 전 보유량을 확인하지 못했습니다.');
+
     let expected = startCount;
 
     while (expected < 30) {
       check();
-      if (count() !== expected) throw new Error('다른 실행 또는 수동 뽑기로 횟수가 변경되었습니다.');
-      const button = await waitFor(findButton, '100 뽑기 버튼');
-      button.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-      await sleep(250);
-      await waitFor(() => !enabled(button) || unobstructed(button), '버튼 위 팝업/애니메이션 종료');
+      // The site replaces the draw button and counter during animation. Reacquire
+      // both before dispatch, never replay a click once it has been sent.
+      let candidate = null, since = 0;
+      const button = await waitFor(() => {
+        if (dismissReceipt()) return false;
+        const now = readCount();
+        if (now !== null && now !== expected) throw new Error('다른 실행 또는 수동 뽑기로 횟수가 변경되었습니다.');
+        const current = findButton();
+        if (!current || now === null) { candidate = null; return false; }
+        if (candidate !== current) {
+          candidate = current;
+          since = Date.now();
+          current.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+          return false;
+        }
+        if (Date.now() - since < 250 || !unobstructed(current)) return false;
+        const available = balance();
+        if (available === null) return false;
+        if (available < 100) throw new Error('보유량 확인 실패 또는 100 플레이크 미만입니다.');
+        return current;
+      }, '100 뽑기 버튼·횟수·보유량 준비', 45000);
       check();
-      if (!enabled(button) || !(initialLabel.test(text(button)) || repeatLabel.test(text(button)))) {
-        throw new Error('버튼 상태가 바뀌어 중지했습니다.');
-      }
-      if (count() !== expected) throw new Error('클릭 전 횟수가 변경되었습니다.');
-      const available = balance();
-      if (available === null || available < 100) throw new Error('보유량 확인 실패 또는 100 플레이크 미만입니다.');
 
       const clickedAt = Date.now();
       state.clicks++;
       await click(button);
       await waitFor(() => {
-        const now = count();
+        const now = readCount();
+        if (now === null) return false;
         if (now !== expected && now !== expected + 1) throw new Error('뽑기 횟수가 예상과 다르게 변경되었습니다.');
         return now === expected + 1;
-      }, '뽑기 성공 횟수 반영');
+      }, '뽑기 성공 횟수 반영', 45000);
       expected++;
       state.completed++;
       console.log(`[100 뽑기] ${state.completed}/${target}회 성공 확인 · 오늘 ${expected}/30회`);
@@ -908,13 +1073,13 @@ void (async () => {
     await closeDrawResults();
     await claimDrawMilestones();
     console.log(`뽑기 완료: 오늘 30/30회. 이번 실행 성공 확인: ${state.completed}회.`);
-    state.status = state.pending.length ? 'partial' : 'complete';
+    state.status = state.pending.length || state.slots.status === 'unconfirmed' ? 'partial' : 'complete';
     console.log(`처리 종료: 뽑기 ${state.completed}회, 보상 수령 확인 ${state.missionResults.filter(record => record.received).length}개, 미확인 ${state.pending.length}개. 상세: window.stove100.missionResults`);
   } catch (error) {
     state.status = state.stopped ? 'stopped' : 'error';
     state.error = error.message;
     if (!state.failures.some(failure => failure.사유 === error.message)) {
-      addFailure(state.phase === 'draws' ? '캡슐 뽑기' : '자동 처리',
+      addFailure(state.step === 'slots' ? '오늘의 슬롯' : state.phase === 'draws' ? '캡슐 뽑기' : '자동 처리',
         ({ draws: '뽑기', missions: '미션', navigating: '탭 이동', preparing: '시작 준비' })[state.phase] || state.phase, error.message);
     }
     console.error(`[자동 처리 중지: ${state.phase}] ${error.message} 뽑기 성공 ${state.completed}회 / 클릭 ${state.clicks}회`);

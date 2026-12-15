@@ -32,7 +32,15 @@ function render(state) {
   const current = missions.find(record => record.status === 'running');
   progress('mission', received, total, total == null ? (running ? '수령할 항목 확인 중' : '수령할 항목 확인 대기') :
     total === 0 ? '수령할 항목 없음' : received === total ? '보상 수령 완료' :
-      (running && current ? current.label : '남은 항목 ' + (total - received) + '개'), running && state.step === 'missions', '개');
+      (running && current ? current.label : '남은 항목 ' + (total - received) + '개'), running && ['missions','slots'].includes(state.step), '개');
+  const slots = state?.slots;
+  const slotNote = get('slot-note');
+  slotNote.hidden = !slots || slots.status === 'absent';
+  if (!slotNote.hidden) {
+    const details = { checking: '참여권 확인 중', unavailable: '참여 조건 미충족 또는 비활성', exhausted: '오늘 참여 완료',
+      running: '진행 중', complete: '완료', unconfirmed: '결과 미확인' };
+    slotNote.textContent = '오늘의 슬롯 · ' + (slots.target ? slots.completed + ' / ' + slots.target + '회 ' : '') + details[slots.status];
+  }
 
   const target = Number.isInteger(state?.target) ? state.target : null;
   const draws = state?.completed || 0;
@@ -41,7 +49,8 @@ function render(state) {
   progress('draw', draws, target, target == null ? (running && state.step === 'draws' ? '오늘 뽑기 횟수 확인 중' : '미션 처리 후 시작') :
     (target === 0 ? '오늘 30회 완료' : '오늘 ' + (state.startCount + draws) + ' / 30회') + milestoneNote, running && state.step === 'draws', '회');
 
-  const message = commandError || state?.error || (stage === 'partial' ? '받지 못한 미션 보상이 있습니다.' : '');
+  const retry = running && state.screenRetry;
+  const message = commandError || state?.error || slots?.error || (retry && retry.label + ' · ' + retry.action + ' (' + retry.attempt + '/3)') || (stage === 'partial' ? '받지 못한 미션 보상이 있습니다.' : '');
   notice.textContent = message;
   notice.hidden = !message;
 }

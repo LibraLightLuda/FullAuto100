@@ -85,6 +85,7 @@ function fixture(options) {
     document.getElementById('draw1000').onclick = () => note('FORBIDDEN:1000');
     document.getElementById('draw100').onclick = event => {
       event.target.disabled = true; note('draw');
+      if (options.recover) main.querySelector('b').textContent = '조회 중';
       let left = 10;
       function animate() {
         if (--left) return requestAnimationFrame(animate);
@@ -98,9 +99,48 @@ function fixture(options) {
       requestAnimationFrame(animate);
     };
   }
-  document.getElementById('draws').onclick = () => { note('screen:draws'); renderDraws(); };
+  let selections = 0;
+  document.getElementById('draws').onclick = () => {
+    note('screen:draws');
+    if (options.recover && ++selections === 1) return;
+    renderDraws();
+  };
   document.getElementById('missions').onclick = () => { note('screen:missions'); renderMissions(); };
   renderMissions();
+  if (options.slots !== undefined) {
+    let remaining = options.slots;
+    const section = document.createElement('section');
+    section.className = 'slot-entry';
+    main.before(section);
+    const render = () => {
+      section.innerHTML = '<div>플레이크 슬롯</div><span>' + (options.locked ? 2 : 3) + '/3 데일리 미션 달성</span>' +
+        '<div>오늘의 슬롯 참여권<span>' + (remaining ? '<strong>' + remaining + '</strong>/' + Math.max(5,options.slots) : '완료') +
+        '</span><button>슬롯 보상 보기</button></div><button id="openSlot">' + (remaining ? '슬롯 당기기' : '내일 다시 참여해주세요!') + '</button>';
+      section.querySelector('button').onclick = () => note('FORBIDDEN:reward-list');
+      section.querySelector('#openSlot').onclick = () => {
+        note('slot:open');
+        const panel = document.createElement('div');
+        panel.className = 'stds-dialog-panel';
+        panel.style.cssText = 'position:fixed;inset:0;z-index:100;background:white;';
+        document.body.append(panel);
+        function paint(busy) {
+          panel.innerHTML='<div class="slot-dialog__reels"></div><div '+(busy?'inert':'')+'><button class="stds-dialog-header-close-btn">창닫기</button></div>' +
+            '<button id="pull" '+(busy || !remaining?'disabled':'')+'><span>슬롯 당기기</span><span>'+remaining+'</span></button>';
+          panel.querySelector('.stds-dialog-header-close-btn').onclick=()=>{note(busy?'FORBIDDEN:early-close':'slot:close');panel.remove();};
+          panel.querySelector('#pull').onclick=()=>{
+            note('slot:pull'); paint(true);
+            setTimeout(()=>{
+              remaining-=options.jump ? 2 : 1;
+              render();paint(true);note('slot:response');
+              setTimeout(()=>paint(false),180);
+            },110);
+          };
+        }
+        paint(false);
+      };
+    };
+    render();
+  }
 }
 async function until(read, label, timeout = 45000) {
   const end = Date.now() + timeout;
@@ -181,6 +221,13 @@ async function until(read, label, timeout = 45000) {
       {name:'minimized draws + named popup + noopener tabs',draws:28},
       {name:'other selected tab, completed draws',draws:30,otherTab:true},
       {name:'already received missions',draws:30,done:true},
+      {name:'all five slot tickets after new claims',draws:30,slots:5},
+      {name:'two slot tickets then last capsule',draws:29,done:true,slots:2},
+      {name:'exhausted slots',draws:30,done:true,slots:0},
+      {name:'incomplete daily missions',draws:30,done:true,slots:5,locked:true},
+      {name:'limit five slot tickets',draws:30,done:true,slots:7},
+      {name:'unexpected slot count does not replay',draws:30,done:true,slots:3,jump:true},
+      {name:'lost capsule navigation + transient draw counter after missions',draws:29,recover:true,otherTab:true},
       {name:'already received server response is a successful claim',draws:30,alreadyClaimed:true},
       {name:'close final draw result and collect eligible milestones once',draws:29,done:true,milestones:true},
       {name:'server error stops without repeat',draws:30,error:true},
@@ -233,7 +280,22 @@ async function until(read, label, timeout = 45000) {
       assert.equal(result.extensionPopupsClosed,result.extensionPopupsOpened,'final log confirms every owned tab closure, including error and stop');
       assert(!control.isClosed(), 'unrelated tab preserved');
       assert.equal(new Set(requests.map(r=>r.id+':'+r.stage)).size,requests.length,'no duplicate participation');
-      if(scenario.error || scenario.detach || scenario.reload) {
+      if (scenario.slots !== undefined) {
+        const expected = scenario.locked ? 0 : scenario.jump ? 1 : Math.min(5,scenario.slots);
+        const sequence = expected ? ['slot:open', ...Array.from({length:expected},()=>['slot:pull','slot:response']).flat(), 'slot:close'] : [];
+        assert.deepEqual(audit.map(a=>a.name).filter(n=>n.startsWith('slot:')),sequence,JSON.stringify(result.slots));
+        assert.equal(result.slots.completed,scenario.jump?0:expected);
+        assert.equal(result.slots.clicks,expected);
+        if (expected) {
+          assert(audit.findIndex(a=>a.name==='slot:open') > audit.findLastIndex(a=>a.name.endsWith(':claim:response')));
+          assert(audit.findIndex(a=>a.name==='screen:draws') > audit.findIndex(a=>a.name==='slot:close'));
+        }
+      }
+      if (scenario.jump) {
+        assert.equal(result.status,'partial');
+        assert.equal(result.slots.status,'unconfirmed');
+        assert.equal(result.failures[0].미션,'오늘의 슬롯');
+      } else if(scenario.error || scenario.detach || scenario.reload) {
         assert.equal(result.status,'error'); assert.equal(requests.length,1);
         if(scenario.reload) assert.match(result.error,/다시 열려 연결이 끊겼습니다/);
       }
@@ -248,6 +310,11 @@ async function until(read, label, timeout = 45000) {
         assert.equal(result.status,'complete',JSON.stringify(result));
         assert.equal(result.completed,30-scenario.draws);
         assert.equal(result.missionsReady,true);
+        if (scenario.recover) {
+          assert.equal(result.recoveries[0].action,'탭 다시 선택');
+          assert.equal(audit.filter(a=>a.name==='draw').length,1);
+          assert.equal(audit.filter(a=>a.name==='screen:draws').length,2);
+        }
         assert(result.missionResults.every(record=>record.received),'all counted missions received');
         const firstDraw = audit.findIndex(a=>a.name==='screen:draws');
         assert(firstDraw>=0 && audit.slice(firstDraw+1).every(a=>!a.name.endsWith(':claim:response')), 'all claims precede the capsule stage');

@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, 'stove-100.js'), 'utf8');
 async function run({ initial = 0, frozen = false, disabled = false, funds = 62000,
   overlay = false, interrupted = false, duplicate = false, jump = false, missing = false,
   origin = 'https://reward.onstove.com', startPath = '/ko/event', counterDelay = 0,
-  counterNever = false, duplicateCounter = false, dailyLimit = 30, decoyCount = false } = {}) {
+  ignoreFirstTab = false, staleTab = false, updatingMs = 0, replaceButton = false, counterNever = false, duplicateCounter = false, dailyLimit = 30, decoyCount = false } = {}) {
   let done = initial, clock = 0, clicks = 0, wrongClicks = 0, repeats = 0, active;
   const rect = { left: 0, top: 0, width: 100, height: 50 };
   const element = label => ({
@@ -21,7 +21,7 @@ async function run({ initial = 0, frozen = false, disabled = false, funds = 6200
   const repeatButton = element('100 뽑기 한번 더!');
   const expensive = element('1,000 뽑기');
   expensive.click = () => { wrongClicks++; };
-  const click = () => { clicks++; if (!frozen) { done += jump ? 2 : 1; funds -= 90; } active = repeatButton; };
+  const click = () => { clicks++; counterReadyAt = clock + updatingMs; if (!frozen) { done += jump ? 2 : 1; funds -= 90; } active = repeatButton; };
   initialButton.click = click;
   repeatButton.click = () => { repeats++; click(); };
   active = initialButton;
@@ -37,7 +37,7 @@ async function run({ initial = 0, frozen = false, disabled = false, funds = 6200
   tab.click = () => { transitions.push('mission'); missions = true; location.pathname = '/ko'; };
   const capsuleTab = element('캡슐 뽑기');
   capsuleTab.disabled = false;
-  capsuleTab.click = () => { transitions.push('capsule'); missions = false; location.pathname = '/ko/event'; counterReadyAt = clock + counterDelay; };
+  capsuleTab.click = () => { transitions.push('capsule'); if (ignoreFirstTab && transitions.length === 1) return; missions = false; location.pathname = '/ko/event'; counterReadyAt = staleTab && transitions.length === 1 ? Infinity : clock + counterDelay; };
   const counterBox = { get innerText() { return '오늘 뽑기\n' + (!counterNever && clock >= counterReadyAt ? `${done}/${dailyLimit}회` : ''); } };
   const counterLabel = { ...element('오늘 뽑기'), parentElement: counterBox };
   const body = { get innerText() { return missing ? '로그인' : missions ? '데일리 미션' : decoyCount ? '실시간 댓글: 오늘 뽑기 30/30회' : counterBox.innerText; } };
@@ -49,7 +49,7 @@ async function run({ initial = 0, frozen = false, disabled = false, funds = 6200
   const context = vm.createContext({
     window, location,
     Date: { now: () => clock },
-    setTimeout(resolve, ms) { clock += ms; if (interrupted) window.stove100.stop(); queueMicrotask(resolve); },
+    setTimeout(resolve, ms) { clock += ms; if (replaceButton && !missions && active === initialButton) {initialButton.isConnected = false; active = repeatButton;} if (interrupted) window.stove100.stop(); queueMicrotask(resolve); },
     console: {
       log(message) {
         if (message.startsWith('[화면 준비 완료] ')) readyScreens.push(message.slice(11));
