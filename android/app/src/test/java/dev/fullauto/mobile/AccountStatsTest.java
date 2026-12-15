@@ -103,6 +103,33 @@ public class AccountStatsTest {
         }
         return null;
     }
+    private static JSONObject character(String name,String gear,String power) throws JSONException {
+        return new JSONObject().put("name",name).put("gear",gear).put("power",power)
+            .put("job","바드").put("server","아만").put("level","70")
+            .put("rows",new JSONArray().put(new JSONArray().put("특화").put("675")));
+    }
+    private static JSONObject snapshot(JSONArray rows) throws JSONException {
+        return new JSONObject().put("at",1797334200000L).put("records",rows);
+    }
+    @Test public void ranksPowerNumericallyBeforeGearAndSkipsUnavailableCharacters() throws Exception {
+        JSONArray records=new JSONArray()
+            .put(new JSONObject().put("name","미제공").put("missing",true))
+            .put(character("높은레벨","1,810.00","999.99"))
+            .put(character("전투력없음","1,811.00","-"))
+            .put(character("동점","1,700.00","1,000.09"))
+            .put(character("최고전투력","1,701.00","1,000.09"))
+            .put(character("소수점","1,800.00","1,000.01"));
+        JSONObject legacy=snapshot(records).put("manual",false);
+        Roster sorted=new Roster(legacy.toString());
+        assertEquals("최고전투력",sorted.main());
+        assertEquals(2,sorted.unranked);
+        assertEquals("동점",sorted.records.get(1).getString("name"));
+        assertEquals("소수점",sorted.records.get(2).getString("name"));
+        assertEquals("최고전투력",new Roster(sorted.json()).main());
+        legacy.put("manual",true);
+        assertThrows(JSONException.class,()->new Roster(legacy.toString()));
+    }
+
     @Test public void rosterPagesAndDetailsAreIsolatedPerAccount() throws Exception {
         var controller=Robolectric.buildActivity(MainActivity.class).setup();
         MainActivity a=controller.get();
@@ -114,15 +141,10 @@ public class AccountStatsTest {
             accounts.ready(id,true);
             accounts.ready(other,true);
             accounts.saveStats(id,"A",sample());
-            var records=new JSONArray();
-            for (String name:java.util.List.of("별빛연주","햇살여행")) {
-                JSONObject c=new JSONObject().put("name",name).put("gear","1,793.33")
-                    .put("power","1,174.53").put("job","바드").put("server","아만").put("level","70")
-                    .put("rows",new JSONArray().put(new JSONArray().put("특화").put("675")));
-                records.put(c);
-            }
-            Roster roster=new Roster(new JSONObject().put("manual",false).put("at",1797334200000L)
-                .put("records",records).toString());
+            JSONArray records=new JSONArray()
+                .put(character("테스트저전투력","1,799.33","999.99"))
+                .put(character("테스트고전투력","1,750.00","1,174.53"));
+            Roster roster=new Roster(snapshot(records).toString());
             assertTrue(accounts.saveRoster(id,"A",roster));
             assertFalse(accounts.saveRoster(other,"A",roster));
             assertNull(accounts.roster(other));
@@ -134,18 +156,16 @@ public class AccountStatsTest {
             layout(root,390,840,null);
             var pager=find(root,androidx.viewpager.widget.ViewPager.class);
             assertNotNull(pager);
-            String art=System.getenv("FULLAUTO_SAMPLE_ART");
-            if (art!=null) find(pager,ImageView.class).setImageBitmap(android.graphics.BitmapFactory.decodeFile(art));
-            layout(root,390,840,"account140");
-            layout(root,390,1590,"account140-full");
-            layout(root,320,690,"account140-compact");
-            layout(root,390,840,null);
+            assertNotNull(text(root,"최고 전투력"));
+            assertEquals("테스트고전투력",accounts.roster(id).main());
+            assertNotNull(text(root,"원정대 갱신"));
+            assertThrows(AssertionError.class,()->text(root,"대표 설정"));
             pager.setCurrentItem(1,false);
             layout(root,390,840,null);
             assertNotNull(text(root,"2 / 2"));
             text(root,"자세히 보기").performClick();
             var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            assertNotNull(text(dialog.getWindow().getDecorView(),"햇살여행"));
+            assertNotNull(text(dialog.getWindow().getDecorView(),"테스트저전투력"));
             assertNotNull(text(dialog.getWindow().getDecorView(),"675"));
             dialog.dismiss();
             accounts.bind(id,"C",true);
@@ -167,13 +187,15 @@ public class AccountStatsTest {
             accounts.ready(id,true);
             AccountStats stats=sample();
             accounts.saveStats(id,"A",stats);
+            accounts.saveRoster(id,"A",new Roster(snapshot(new JSONArray()
+                .put(character("테스트계정","1,750.00","1,174.53"))).toString()));
             LinearLayout root=a.column(0);
             a.setContentView(root);
             root.setBackgroundColor(MainActivity.BG);
             StatsScreen screen=new StatsScreen(a,root,accounts,id,()->{},()->{});
             screen.open();
-            layout(root,390,800,"stats140");
-            layout(root,390,1200,"stats140-overview");
+            layout(root,390,800,"stats141");
+            layout(root,390,1200,"stats141-overview");
             text(root,"요약 복사").performClick();
             String copy=a.getSystemService(ClipboardManager.class).getPrimaryClip().getItemAt(0).getText().toString();
             assertEquals(stats.annualReport(),copy);
@@ -193,7 +215,7 @@ public class AccountStatsTest {
             text(root,"전체 25개월 보기").performClick();
             assertNotNull(text(root,"2023.02  "));
             text(root,"수단").performClick();
-            layout(root,390,1120,"stats140-methods");
+            layout(root,390,1120,"stats141-methods");
             text(root,"내역").performClick();
             text(root,"다음").performClick();
             assertNotNull(text(root,"최근순  ·  21–25 / 25건"));
@@ -201,7 +223,7 @@ public class AccountStatsTest {
             assertNotNull(text(root,"실패\n기존 기록을 유지했습니다."));
             metrics.scaledDensity=metrics.density*1.3f;
             screen.open();
-            layout(root,320,640,"stats140-small");
+            layout(root,320,640,"stats141-small");
             for (String key:new String[]{stats.hours(),AccountStats.won(stats.total),"새로고침","요약 복사","전체 공유"}) {
                 TextView v=text(root,key);
                 assertEquals(key,1,v.getLineCount());

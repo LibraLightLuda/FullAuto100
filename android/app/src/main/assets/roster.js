@@ -1,27 +1,75 @@
-// Read the signed-in user's armory without executing downloaded HTML.
-(requested => {
+// The signed-in menu lists this account's characters, even when the armory
+// landing page contains only a search form. Never change the site's selection.
+(() => {
   if (location.origin !== 'https://lostark.game.onstove.com' || location.pathname.toLowerCase() !== '/main') return false;
-  let state={progress:'대표 캐릭터 확인 중'};
+  let state={progress:'로그인 계정의 캐릭터 목록 확인 중'};
   window.__faRoster=()=>state;
   const valid=s=>/^[가-힣A-Za-z0-9]{1,24}$/.test(s);
   const text=(doc,selector)=>doc.querySelector(selector)?.textContent.trim()||'';
   const path='/Profile/Character';
-  async function read(name) {
-    if (name && !valid(name)) throw Error();
+  const menu='/Mypage/GetExpandMyinfo';
+
+  async function page(url) {
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort(),14000);
     try {
-      const res=await fetch(path+(name?'/'+encodeURIComponent(name):''),{
-        credentials:'same-origin',mode:'same-origin',cache:'no-store',signal:controller.signal
-      });
-      if (!res.ok || (res.url && !new URL(res.url).pathname.toLowerCase().startsWith('/profile/character'))) throw Error();
+      const headers=url===menu?{'X-Requested-With':'XMLHttpRequest',Accept:'text/html, */*; q=0.01'}:{};
+      const res=await fetch(url,{credentials:'same-origin',mode:'same-origin',cache:'no-store',
+        headers,signal:controller.signal});
+      if (res.status===401 || res.status===403) throw Error('login');
+      if (!res.ok) throw Error('connection');
+      const final=new URL(res.url||url,location.origin);
+      if (final.origin!==location.origin || /login/i.test(final.pathname)) throw Error('login');
+      const html=await res.text();
+      if (url===menu && /"code"\s*:\s*"?-10000/.test(html)) throw Error('login');
       const template=document.createElement('template');
-      template.innerHTML=await res.text();
-      const doc=template.content;
-      const actual=text(doc,'.profile-character-info__name');
-      if (!valid(actual) || (name && name.toLowerCase()!==actual.toLowerCase())) throw Error();
-      return {doc,actual};
+      template.innerHTML=html;
+      return template.content;
     } finally { clearTimeout(timer); }
+  }
+
+  const characters=new Map();
+  function remember(name,info={}) {
+    if (!valid(name)) return;
+    const key=name.toLowerCase();
+    characters.set(key,{...characters.get(key),...info,name});
+  }
+  function menuNames(doc) {
+    for (const node of doc.querySelectorAll('[data-pcname]')) {
+      remember(node.getAttribute('data-pcname').trim());
+    }
+    for (const link of doc.querySelectorAll('a[href]')) {
+      const match=link.getAttribute('href').match(/^\/Profile\/Character\/([^/?#]+)/i);
+      if (match) {
+        try { remember(decodeURIComponent(match[1])); } catch { /* Ignore malformed menu links. */ }
+      }
+    }
+  }
+  async function accountNames() {
+    const header=document.querySelector('#expand-myinfo,.header-myinfo');
+    if (header) menuNames(header);
+    let failure='empty';
+    try { menuNames(await page(menu)); }
+    catch (error) { failure=error.message==='login'?'login':'connection'; }
+    if (characters.size) return;
+    // Some sessions redirect the armory landing page to their own profile.
+    const doc=await page(path);
+    const name=text(doc,'.profile-character-info__name');
+    if (valid(name)) remember(name);
+    else if (doc.querySelector('.button--header-login')) throw Error('login');
+    else throw Error(failure);
+  }
+  function expand(doc) {
+    for (const el of doc.querySelectorAll('.profile-character-list__char button')) {
+      const name=text(el,'span');
+      remember(name,{
+        server:el.closest('ul')?.previousElementSibling?.textContent.trim().replace(/^@/,'')||'',
+        job:el.querySelector('img')?.getAttribute('alt')||'',
+        level:el.textContent.match(/Lv\.(\d+)/)?.[1]||''
+      });
+    }
+    const count=Number(text(doc,'.profile-character-count em'));
+    if (count>characters.size) throw Error('incomplete');
   }
   function parse({doc,actual}) {
     const field=selector=>text(doc,selector+' > span:nth-child(2)').replace(/^Lv\.\s*/,'');
@@ -32,7 +80,7 @@
     const level=field('.level-info__item');
     const gear=field('.level-info2__expedition');
     const power=field('.level-info2__item');
-    if (!job || !server || !level || !gear) throw Error();
+    if (!job || !server || !level || !gear) throw Error('incomplete');
     const rows=[];
     const add=(key,value)=>{ if(key && value) rows.push([key,value]); };
     add('원정대 레벨',field('.level-info__expedition'));
@@ -54,24 +102,28 @@
     return {name:actual,server,job,level,gear,power,portrait,rows};
   }
   async function run() {
-    const main=await read(requested);
-    const records=[parse(main)];
-    const others=new Map();
-    for (const el of main.doc.querySelectorAll('.profile-character-list__char button')) {
-      const name=text(el,'span');
-      if (!valid(name) || name.toLowerCase()===main.actual.toLowerCase()) continue;
-      others.set(name,{name,server:el.closest('ul')?.previousElementSibling?.textContent.trim().replace(/^@/,'')||'',
-        job:el.querySelector('img')?.getAttribute('alt')||'',level:el.textContent.match(/Lv\.(\d+)/)?.[1]||''});
+    await accountNames();
+    let expanded=false;
+    const details=new Map();
+    // Expanding the first usable armory page adds the rest of the roster to
+    // this Map, including other servers. A level-one entry can lack a page.
+    let index=0;
+    for (const [key,entry] of characters) {
+      state={progress:'전투력 확인 중  ·  '+(++index)+' / '+characters.size};
+      const doc=await page(path+'/'+encodeURIComponent(entry.name));
+      const actual=text(doc,'.profile-character-info__name');
+      if (!actual && /캐릭터\s*정보가\s*(?:존재하지\s*않|없)/.test(text(doc,'.profile-attention'))) continue;
+      if (!valid(actual) || actual.toLowerCase()!==key) throw Error('incomplete');
+      if (!expanded) { expand(doc); expanded=true; }
+      details.set(key,parse({doc,actual}));
     }
-    const count=Number(text(main.doc,'.profile-character-count em'));
-    if (count>others.size+1) throw Error();
-    for (const [name,stub] of others) {
-      state={progress:'원정대 확인 중  ·  '+(records.length+1)+' / '+(others.size+1)};
-      try { records.push(parse(await read(name))); }
-      catch { records.push({...stub,missing:true}); }
-    }
-    state={records,manual:!!requested,at:Date.now()};
+    if (!details.size) throw Error('unavailable');
+    const records=Array.from(characters,([key,entry])=>details.get(key)||{...entry,missing:true});
+    state={records,at:Date.now()};
   }
-  run().catch(()=>{state={error:true};});
+  run().catch(error=>{
+    const code=['login','empty','unavailable','incomplete'].includes(error.message)?error.message:'connection';
+    state={error:code};
+  });
   return true;
-})
+})()

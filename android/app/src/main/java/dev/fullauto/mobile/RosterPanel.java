@@ -15,13 +15,13 @@ final class RosterPanel {
     private static final int DARK=0xff131b23, LIGHT=0xffd6e7eb, GOLD=0xfff6d597;
     private final MainActivity a;
     private final Roster roster;
-    private final Runnable setup;
+    private final Runnable refresh;
     private final ViewPager pages;
 
-    RosterPanel(MainActivity activity,Roster roster,Runnable setup) {
+    RosterPanel(MainActivity activity,Roster roster,Runnable refresh) {
         a=activity;
         this.roster=roster;
-        this.setup=setup;
+        this.refresh=refresh;
         pages=new ViewPager(a);
     }
 
@@ -33,9 +33,9 @@ final class RosterPanel {
             LinearLayout intro=a.column(16);
             intro.addView(a.label("원정대 캐릭터",16,WHITE,true));
             a.gap(intro,6);
-            intro.addView(a.label("대표 캐릭터를 설정해 외형과\n전투 정보를 확인하세요.",14,LIGHT,false));
+            intro.addView(a.label("로그인한 계정에서 전투력이 가장 높은 캐릭터를 먼저 보여줍니다.",14,LIGHT,false));
             a.gap(intro,12);
-            intro.addView(a.button("대표 캐릭터 설정",PALE,TEAL,setup));
+            intro.addView(a.button("원정대 조회",PALE,TEAL,refresh));
             card.addView(intro);
             return card;
         }
@@ -100,7 +100,8 @@ final class RosterPanel {
         LinearLayout words=a.column(16);
         words.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
             new int[]{DARK,0xf5131b23,0x9e131b23,0x04131b23,0x01131b23}));
-        words.addView(a.label(position==0?"대표 캐릭터":"원정대 캐릭터",13,GOLD,true));
+        String rank=Roster.power(c)<0?"전투력 미제공":position==0?"최고 전투력":"전투력 순위  "+(position+1);
+        words.addView(a.label(rank,13,GOLD,true));
         a.gap(words,3);
         TextView name=a.label(c.optString("name"),20,WHITE,true);
         name.setSingleLine();
@@ -122,10 +123,10 @@ final class RosterPanel {
         String[] names=new String[roster.records.size()];
         for (int i=0;i<names.length;i++) {
             JSONObject c=roster.records.get(i);
-            names[i]=c.optString("name")+"  ·  "+c.optString("job")+"  "+c.optString("gear");
+            names[i]=c.optString("name")+"  ·  "+c.optString("job")+"  ·  전투력 "+(Roster.power(c)<0?"—":c.optString("power"));
         }
         new AlertDialog.Builder(a).setTitle("원정대 캐릭터").setItems(names,(d,i)->pages.setCurrentItem(i,false))
-            .setNeutralButton("대표 설정",(d,i)->setup.run()).setNegativeButton("닫기",null).show();
+            .setNegativeButton("닫기",null).show();
     }
     private void details(int position) {
         JSONObject c=roster.records.get(position);

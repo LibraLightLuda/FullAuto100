@@ -35,7 +35,12 @@ final class StatsScreen implements StatsReader.Listener {
         this.exit=exit;
         this.login=login;
     }
-    void open() { data=accounts.stats(id); roster=accounts.roster(id); render(""); }
+    void open() {
+        data=accounts.stats(id);
+        roster=accounts.roster(id);
+        if (data!=null && roster==null && accounts.ready(id)) refreshRoster();
+        else render("");
+    }
     void stop() {
         if (reader!=null) reader.close();
         reader=null;
@@ -43,31 +48,16 @@ final class StatsScreen implements StatsReader.Listener {
         session=null;
     }
     void back() { stop(); exit.run(); }
-    private void setup() {
-        EditText input=new EditText(a);
-        input.setSingleLine();
-        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        input.setHint("대표 캐릭터명");
-        if (roster!=null) input.setText(roster.main());
-        new android.app.AlertDialog.Builder(a).setTitle("대표 캐릭터 설정")
-            .setMessage("이 계정의 캐릭터명을 입력하세요. 직접 설정한 이름은 앱에만 저장됩니다.")
-            .setView(input).setNegativeButton("취소",null)
-            .setNeutralButton("자동 확인",(d,i)->request(true,""))
-            .setPositiveButton("원정대 불러오기",(d,i)->{
-                String name=input.getText().toString().trim();
-                if (name.matches("[가-힣a-zA-Z0-9]{1,24}")) request(true,name);
-                else a.toast("캐릭터명을 확인하세요.");
-            }).show();
-    }
-    private void request() { request(false,roster!=null && roster.manual?roster.main():""); }
-    private void request(boolean onlyRoster,String name) {
+    private void request() { request(false); }
+    private void refreshRoster() { request(true); }
+    private void request(boolean onlyRoster) {
         if (reader!=null) return;
         if (!accounts.ready(id)) { login.run(); return; }
         charactersOnly=onlyRoster;
         reader=new StatsReader(accounts,id,this);
         render("");
         session=new StatsSession(a,root,()->{stop();render("조회를 중지했습니다.");});
-        session.start(parent->reader.start(parent,onlyRoster,name));
+        session.start(parent->reader.start(parent,onlyRoster));
     }
     @Override public void progress(String value) { status.setText(value); }
     @Override public void finish(AccountStats result,String error) {
@@ -178,14 +168,14 @@ final class StatsScreen implements StatsReader.Listener {
     }
     private void addRoster(LinearLayout body) {
         a.gap(body,6);
-        body.addView(new RosterPanel(a,roster,this::setup).create());
+        body.addView(new RosterPanel(a,roster,this::refreshRoster).create());
         if (roster!=null) {
             LinearLayout row=a.row();
-            String stamp=roster.updated+(roster.manual?" · 직접 설정":" · 조회");
+            String stamp=roster.updated+" · 조회";
             a.flex(row,a.label(stamp,13,SUB,false));
-            row.addView(a.button("대표 설정",BG,TEAL,this::setup));
+            row.addView(a.button("원정대 갱신",BG,TEAL,this::refreshRoster));
             body.addView(row);
-            if (roster.missing>0) body.addView(a.label(roster.missing+"개 캐릭터의 상세 정보가 없습니다.",13,RED,false));
+            if (roster.unranked>0) body.addView(a.label("전투력 미제공 "+roster.unranked+"명은 순위에서 제외했습니다.",13,SUB,false));
         } else a.gap(body,10);
     }
     private LinearLayout hero() {

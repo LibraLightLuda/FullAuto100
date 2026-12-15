@@ -27,7 +27,7 @@ final class StatsReader extends WebViewClient {
     private boolean reading,started,closed;
     private AccountStats pending;
     private Roster roster;
-    private String requested,rosterScript,statsError="";
+    private String rosterScript,statsError="";
     private boolean onlyRoster;
     private java.util.concurrent.Future<?> photos;
 
@@ -37,9 +37,8 @@ final class StatsReader extends WebViewClient {
         this.listener=listener;
     }
     @SuppressLint("SetJavaScriptEnabled")
-    void start(ViewGroup parent,boolean onlyRoster,String requested) {
+    void start(ViewGroup parent,boolean onlyRoster) {
         this.onlyRoster=onlyRoster;
-        this.requested=requested;
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 view=new WebView(parent.getContext());
@@ -149,12 +148,12 @@ final class StatsReader extends WebViewClient {
     }
     private void loadRoster() {
         handler.removeCallbacksAndMessages(null);
-        handler.postDelayed(this::rosterFailed,180000);
-        listener.progress("대표 캐릭터 확인 중");
-        view.evaluateJavascript(rosterScript.trim()+"("+JSONObject.quote(requested)+")",answer->{
+        handler.postDelayed(()->rosterFailed("timeout"),180000);
+        listener.progress("계정 캐릭터 목록 확인 중");
+        view.evaluateJavascript(rosterScript,answer->{
             if (view==null || !reading) return;
             if ("true".equals(answer)) pollRoster();
-            else rosterFailed();
+            else rosterFailed("incomplete");
         });
     }
     private void pollRoster() {
@@ -167,15 +166,26 @@ final class StatsReader extends WebViewClient {
                     handler.postDelayed(this::pollRoster,300);
                     return;
                 }
+                if (result.has("error")) {
+                    rosterFailed(result.getString("error"));
+                    return;
+                }
                 roster=new Roster(raw);
                 verify();
-            } catch (JSONException | RuntimeException bad) { rosterFailed(); }
+            } catch (JSONException | RuntimeException bad) { rosterFailed("incomplete"); }
         });
     }
-    private void rosterFailed() {
+    private void rosterFailed(String code) {
         if (view==null || !reading) return;
-        if (onlyRoster) statsError="캐릭터를 확인하지 못했습니다. 대표 캐릭터명을 확인하세요.";
-        else if (statsError.isEmpty()) statsError="원정대를 불러오지 못했습니다. 대표 설정에서 이름을 확인하세요.";
+        String message=switch (code) {
+            case "login" -> "로스트아크 로그인이 만료되었습니다. 로그인 관리에서 다시 연결하세요.";
+            case "empty" -> "계정의 캐릭터 목록을 찾지 못했습니다. 로스트아크 로그인 상태를 확인하세요.";
+            case "unavailable" -> "전투정보실에서 아직 상세 정보를 제공하지 않습니다.";
+            case "timeout" -> "원정대 조회 시간이 초과되었습니다. 다시 시도하세요.";
+            case "connection" -> "로스트아크 캐릭터 목록에 연결할 수 없습니다. 잠시 후 다시 시도하세요.";
+            default -> "원정대 정보를 모두 확인할 수 없습니다. 잠시 후 다시 시도하세요.";
+        };
+        statsError=statsError.isEmpty()?message:statsError+"\n"+message;
         verify();
     }
     private void complete() {

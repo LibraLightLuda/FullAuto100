@@ -16,7 +16,7 @@ import org.json.*;
 
 final class Roster {
     final List<JSONObject> records=new ArrayList<>();
-    final boolean manual;
+    final int unranked;
     final String updated;
     final int missing;
     private final JSONObject source;
@@ -24,11 +24,12 @@ final class Roster {
 
     Roster(String raw) throws JSONException {
         source=new JSONObject(raw);
-        manual=source.getBoolean("manual");
+        // v1.4.0 allowed an arbitrary public profile. It cannot establish account ownership.
+        if (source.optBoolean("manual")) throw new JSONException("Account refresh required");
         updated=Instant.ofEpochMilli(source.getLong("at")).atZone(ZoneId.of("Asia/Seoul"))
             .format(DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm",Locale.KOREA));
         JSONArray rows=source.getJSONArray("records");
-        int incomplete=0;
+        int incomplete=0, unknown=0;
         Set<String> names=new HashSet<>();
         for (int i=0;i<rows.length();i++) {
             JSONObject c=rows.getJSONObject(i);
@@ -39,10 +40,25 @@ final class Roster {
                 c.getString("gear");
                 c.getJSONArray("rows");
             }
+            if (power(c)<0) unknown++;
             records.add(c);
         }
-        if (records.isEmpty() || records.get(0).optBoolean("missing")) throw new JSONException("No main character");
+        if (records.size()==incomplete) throw new JSONException("No available character");
+        records.sort(Comparator.comparingDouble(Roster::power).reversed()
+            .thenComparing(Comparator.comparingDouble((JSONObject c)->number(c.optString("gear"))).reversed())
+            .thenComparing(c->c.optString("name")));
+        unranked=unknown;
+        source.put("records",new JSONArray(records));
         missing=incomplete;
+    }
+    private static double number(String value) {
+        String numeric=value.replace(",","").trim();
+        if (!numeric.matches("[0-9]+(?:\\.[0-9]+)?")) return -1;
+        double parsed=Double.parseDouble(numeric);
+        return Double.isFinite(parsed)?parsed:-1;
+    }
+    static double power(JSONObject character) {
+        return character.optBoolean("missing")?-1:number(character.optString("power"));
     }
     String json() { return source.toString(); }
     String main() { return records.get(0).optString("name"); }
