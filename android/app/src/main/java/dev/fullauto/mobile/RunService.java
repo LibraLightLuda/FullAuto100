@@ -12,6 +12,7 @@ public final class RunService extends Service {
     private Runnable cancel;
     private boolean available;
     private boolean cancelled;
+    private boolean loadingStats;
 
     final class Connection extends Binder {
         RunService service() { return RunService.this; }
@@ -49,7 +50,7 @@ public final class RunService extends Service {
         Intent stop = new Intent(this,RunService.class).setAction(STOP);
         return new Notification.Builder(this,CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle("FullAuto100 순차 실행 중")
+            .setContentTitle(loadingStats?"FullAuto100 계정 정보 조회 중":"FullAuto100 순차 실행 중")
             .setContentText(progress)
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
@@ -63,6 +64,12 @@ public final class RunService extends Service {
         if (!available || cancelled) return false;
         cancel = onStop;
         return true;
+    }
+
+    void loading() {
+        loadingStats=true;
+        lock.acquire(12*60_000L);
+        startForeground(NOTIFICATION,notification("플레이 기록 · 결제 · 원정대"));
     }
 
     void account(String progress) {

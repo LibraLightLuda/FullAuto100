@@ -18,6 +18,9 @@ final class StatsScreen implements StatsReader.Listener {
     private final Runnable exit,login;
     private AccountStats data;
     private StatsReader reader;
+    private StatsSession session;
+    private Roster roster;
+    private boolean charactersOnly;
     private TextView status;
     private int tab;
     private boolean allMonths;
@@ -32,25 +35,47 @@ final class StatsScreen implements StatsReader.Listener {
         this.exit=exit;
         this.login=login;
     }
-    void open() { data=accounts.stats(id); render(""); }
+    void open() { data=accounts.stats(id); roster=accounts.roster(id); render(""); }
     void stop() {
         if (reader!=null) reader.close();
         reader=null;
+        if (session!=null) session.close();
+        session=null;
     }
     void back() { stop(); exit.run(); }
-    private void request() {
+    private void setup() {
+        EditText input=new EditText(a);
+        input.setSingleLine();
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setHint("대표 캐릭터명");
+        if (roster!=null) input.setText(roster.main());
+        new android.app.AlertDialog.Builder(a).setTitle("대표 캐릭터 설정")
+            .setMessage("이 계정의 캐릭터명을 입력하세요. 직접 설정한 이름은 앱에만 저장됩니다.")
+            .setView(input).setNegativeButton("취소",null)
+            .setNeutralButton("자동 확인",(d,i)->request(true,""))
+            .setPositiveButton("원정대 불러오기",(d,i)->{
+                String name=input.getText().toString().trim();
+                if (name.matches("[가-힣a-zA-Z0-9]{1,24}")) request(true,name);
+                else a.toast("캐릭터명을 확인하세요.");
+            }).show();
+    }
+    private void request() { request(false,roster!=null && roster.manual?roster.main():""); }
+    private void request(boolean onlyRoster,String name) {
         if (reader!=null) return;
         if (!accounts.ready(id)) { login.run(); return; }
+        charactersOnly=onlyRoster;
         reader=new StatsReader(accounts,id,this);
         render("");
-        reader.start(root);
+        session=new StatsSession(a,root,()->{stop();render("조회를 중지했습니다.");});
+        session.start(parent->reader.start(parent,onlyRoster,name));
     }
     @Override public void progress(String value) { status.setText(value); }
     @Override public void finish(AccountStats result,String error) {
-        reader=null;
+        stop();
+        roster=accounts.roster(id);
         if (result!=null) { data=result; page=0; }
-        render(error);
-        if (result!=null) a.toast("계정 정보를 갱신했습니다.");
+        render(error+(result==null && data!=null && !error.isEmpty()?"\n기존 기록을 유지했습니다.":""));
+        if (error.isEmpty()) a.toast(charactersOnly?"원정대 정보를 갱신했습니다.":"계정 정보를 갱신했습니다.");
     }
     private void render(String error) {
         root.removeAllViews();
@@ -86,10 +111,12 @@ final class StatsScreen implements StatsReader.Listener {
             a.gap(body,10);
         }
         if (!error.isEmpty()) {
-            body.addView(a.label(error+(data==null?"":"\n기존 기록을 유지했습니다."),14,RED,true));
+            body.addView(a.label(error,14,RED,true));
             a.gap(body,12);
         }
         if (data==null) {
+            if (busy) return;
+            if (roster!=null) addRoster(body);
             LinearLayout intro=a.column(20);
             intro.setBackground(new Sky());
             intro.addView(a.label("LOST ARK",13,MINT,true));
@@ -101,15 +128,22 @@ final class StatsScreen implements StatsReader.Listener {
             a.gap(body,16);
             body.addView(a.label("이 기기에 계정별로 저장합니다. 새로고침을 눌러야 다시 조회합니다.",14,SUB,false));
             a.gap(body,14);
-            if (!busy) body.addView(a.button(accounts.ready(id)?"계정 정보 조회":"로그인 관리",TEAL,WHITE,this::request));
+            body.addView(a.button(accounts.ready(id)?"계정 정보 조회":"로그인 관리",TEAL,WHITE,this::request));
+            if (roster==null && accounts.ready(id)) addRoster(body);
             return;
         }
-        body.addView(a.label(data.updated+"  기준 · 한국 시간",13,SUB,false));
-        a.gap(body,8);
+        if (!busy) addRoster(body);
+        if (roster==null || !roster.updated.equals(data.updated)) {
+            body.addView(a.label("계정 통계  ·  "+data.updated,13,SUB,false));
+            a.gap(body,8);
+        }
         body.addView(hero());
         a.gap(body,12);
-        body.addView(summary());
+        LinearLayout summary=summary();
+        body.addView(summary);
         if (data.largest!=null) {
+            summary.addView(new PaymentCharts(a,data).create());
+            transactions(summary);
             a.gap(body,12);
             LinearLayout panel=a.surface(14);
             body.addView(panel);
@@ -117,14 +151,14 @@ final class StatsScreen implements StatsReader.Listener {
         }
         LinearLayout foot=a.column(12);
         foot.setBackgroundColor(WHITE);
-        TextView note=a.label("개별 결제 내역까지 포함됩니다",13,SUB,false);
+        TextView note=a.label("전체 공유 시 개별 결제 내역 포함",13,SUB,false);
         note.setGravity(Gravity.CENTER);
         foot.addView(note);
         a.gap(foot,6);
         LinearLayout actions=a.row();
-        a.flex(actions,a.button("전체 복사",TEAL,WHITE,()->export(false)));
+        a.flex(actions,a.button("요약 복사",TEAL,WHITE,()->export(false)));
         actions.addView(new Space(a),a.dp(8),1);
-        Button share=a.button("공유하기",PALE,TEAL,()->export(true));
+        Button share=a.button("전체 공유",PALE,TEAL,()->export(true));
         share.setOnLongClickListener(v->{
             try { a.startActivity(Intent.createChooser(ReportFile.share(a,data.report()),"전체 기록 공유")); }
             catch (java.io.IOException | RuntimeException e) { a.toast("파일을 공유하지 못했습니다."); }
@@ -142,7 +176,31 @@ final class StatsScreen implements StatsReader.Listener {
         t.setAutoSizeTextTypeUniformWithConfiguration(12,size,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         return t;
     }
+    private void addRoster(LinearLayout body) {
+        a.gap(body,6);
+        body.addView(new RosterPanel(a,roster,this::setup).create());
+        if (roster!=null) {
+            LinearLayout row=a.row();
+            String stamp=roster.updated+(roster.manual?" · 직접 설정":" · 조회");
+            a.flex(row,a.label(stamp,13,SUB,false));
+            row.addView(a.button("대표 설정",BG,TEAL,this::setup));
+            body.addView(row);
+            if (roster.missing>0) body.addView(a.label(roster.missing+"개 캐릭터의 상세 정보가 없습니다.",13,RED,false));
+        } else a.gap(body,10);
+    }
     private LinearLayout hero() {
+        if (roster!=null) {
+            LinearLayout play=a.surface(14);
+            LinearLayout top=a.row();
+            top.addView(a.label("누적 플레이   ",14,TEAL,true));
+            TextView duration=number(data.hours(),20,INK);
+            duration.setGravity(Gravity.END);
+            a.flex(top,duration);
+            play.addView(top);
+            play.addView(a.label(num(data.minutes)+"분  ·  "+num(data.minutes/1440)+"일",13,SUB,false));
+            play.addView(a.label(data.duration()+"  (월 30일)",13,SUB,false));
+            return play;
+        }
         LinearLayout panel=a.column(18);
         panel.setBackground(new Sky());
         panel.addView(a.label("LOST ARK   /   누적 플레이",13,MINT,true));
@@ -158,8 +216,10 @@ final class StatsScreen implements StatsReader.Listener {
     }
     private LinearLayout summary() {
         LinearLayout panel=a.surface(16);
-        panel.addView(a.label("STOVE 전체 결제",16,INK,true));
-        panel.addView(a.label("2017 ~ "+data.year+"년  ·  모든 게임 포함",13,SUB,false));
+        LinearLayout title=a.row();
+        a.flex(title,a.label("STOVE 전체 결제",16,INK,true));
+        title.addView(a.label("2017 – "+data.year,13,SUB,false));
+        panel.addView(title);
         a.gap(panel,8);
         panel.addView(number(won(data.total),24,TEAL));
         a.gap(panel,10);
@@ -174,13 +234,16 @@ final class StatsScreen implements StatsReader.Listener {
             panel.addView(a.label("결제 내역이 없습니다.",14,SUB,false));
             return panel;
         }
+        return panel;
+    }
+    private void transactions(LinearLayout panel) {
+        a.divider(panel);
         pair(panel,"첫 결제",data.first());
         pair(panel,"최근 결제",data.recent());
         pair(panel,"최대 결제",won(data.largest.amount));
         TextView detail=a.label(data.largest.date+"  ·  "+data.largest.method,13,SUB,false);
         detail.setGravity(Gravity.END);
         panel.addView(detail);
-        return panel;
     }
     private LinearLayout metric(String key,String value) {
         LinearLayout col=a.column(0);
@@ -267,7 +330,7 @@ final class StatsScreen implements StatsReader.Listener {
         }
     }
     private void export(boolean send) {
-        String report=data.report();
+        String report=send?data.report():data.annualReport();
         try {
             if (report.length()>150000) {
                 a.toast("긴 기록은 전체 내용을 담은 TXT 파일로 공유합니다.");

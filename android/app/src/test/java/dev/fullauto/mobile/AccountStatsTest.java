@@ -95,7 +95,67 @@ public class AccountStatsTest {
             } finally { bmp.recycle(); }
         }
     }
-    @Test public void rendersCachedAccountAndCopiesCompleteText() throws Exception {
+    private static <T extends View> T find(View v,Class<T> type) {
+        if (type.isInstance(v)) return type.cast(v);
+        if (v instanceof ViewGroup group) for (int i=0;i<group.getChildCount();i++) {
+            T match=find(group.getChildAt(i),type);
+            if (match!=null) return match;
+        }
+        return null;
+    }
+    @Test public void rosterPagesAndDetailsAreIsolatedPerAccount() throws Exception {
+        var controller=Robolectric.buildActivity(MainActivity.class).setup();
+        MainActivity a=controller.get();
+        try {
+            var accounts=new Accounts(a.getSharedPreferences("roster-preview",Context.MODE_PRIVATE));
+            String id=accounts.add("아만 · 본계정"), other=accounts.add("서브");
+            accounts.bind(id,"A",true);
+            accounts.bind(other,"B",true);
+            accounts.ready(id,true);
+            accounts.ready(other,true);
+            accounts.saveStats(id,"A",sample());
+            var records=new JSONArray();
+            for (String name:java.util.List.of("별빛연주","햇살여행")) {
+                JSONObject c=new JSONObject().put("name",name).put("gear","1,793.33")
+                    .put("power","1,174.53").put("job","바드").put("server","아만").put("level","70")
+                    .put("rows",new JSONArray().put(new JSONArray().put("특화").put("675")));
+                records.put(c);
+            }
+            Roster roster=new Roster(new JSONObject().put("manual",false).put("at",1797334200000L)
+                .put("records",records).toString());
+            assertTrue(accounts.saveRoster(id,"A",roster));
+            assertFalse(accounts.saveRoster(other,"A",roster));
+            assertNull(accounts.roster(other));
+            LinearLayout root=a.column(0);
+            root.setBackgroundColor(MainActivity.BG);
+            a.setContentView(root);
+            StatsScreen screen=new StatsScreen(a,root,accounts,id,()->{},()->{});
+            screen.open();
+            layout(root,390,840,null);
+            var pager=find(root,androidx.viewpager.widget.ViewPager.class);
+            assertNotNull(pager);
+            String art=System.getenv("FULLAUTO_SAMPLE_ART");
+            if (art!=null) find(pager,ImageView.class).setImageBitmap(android.graphics.BitmapFactory.decodeFile(art));
+            layout(root,390,840,"account140");
+            layout(root,390,1590,"account140-full");
+            layout(root,320,690,"account140-compact");
+            layout(root,390,840,null);
+            pager.setCurrentItem(1,false);
+            layout(root,390,840,null);
+            assertNotNull(text(root,"2 / 2"));
+            text(root,"자세히 보기").performClick();
+            var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(text(dialog.getWindow().getDecorView(),"햇살여행"));
+            assertNotNull(text(dialog.getWindow().getDecorView(),"675"));
+            dialog.dismiss();
+            accounts.bind(id,"C",true);
+            assertNull(accounts.roster(id));
+            assertTrue(accounts.saveRoster(id,"C",roster));
+            accounts.delete(id);
+            assertNull(accounts.roster(id));
+        } finally { controller.pause().stop().destroy(); }
+    }
+    @Test public void rendersCachedAccountAndCopiesAnnualText() throws Exception {
         var controller=Robolectric.buildActivity(MainActivity.class).setup();
         MainActivity a=controller.get();
         var metrics=a.getResources().getDisplayMetrics();
@@ -112,11 +172,15 @@ public class AccountStatsTest {
             root.setBackgroundColor(MainActivity.BG);
             StatsScreen screen=new StatsScreen(a,root,accounts,id,()->{},()->{});
             screen.open();
-            layout(root,390,800,"stats130");
-            layout(root,390,1200,"stats-overview");
-            text(root,"전체 복사").performClick();
+            layout(root,390,800,"stats140");
+            layout(root,390,1200,"stats140-overview");
+            text(root,"요약 복사").performClick();
             String copy=a.getSystemService(ClipboardManager.class).getPrimaryClip().getItemAt(0).getText().toString();
-            assertEquals(stats.report(),copy);
+            assertEquals(stats.annualReport(),copy);
+            assertTrue(copy.contains("연도별 결제"));
+            assertFalse(copy.contains("월별"));
+            assertFalse(copy.contains("신용카드"));
+            assertFalse(copy.contains("2026.12.07"));
             assertFalse(copy.contains(accounts.name(id)));
             Intent file=ReportFile.share(a,copy);
             assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION,file.getFlags());
@@ -129,7 +193,7 @@ public class AccountStatsTest {
             text(root,"전체 25개월 보기").performClick();
             assertNotNull(text(root,"2023.02  "));
             text(root,"수단").performClick();
-            layout(root,390,1120,"stats-methods");
+            layout(root,390,1120,"stats140-methods");
             text(root,"내역").performClick();
             text(root,"다음").performClick();
             assertNotNull(text(root,"최근순  ·  21–25 / 25건"));
@@ -137,8 +201,8 @@ public class AccountStatsTest {
             assertNotNull(text(root,"실패\n기존 기록을 유지했습니다."));
             metrics.scaledDensity=metrics.density*1.3f;
             screen.open();
-            layout(root,320,640,"stats-small");
-            for (String key:new String[]{stats.hours(),AccountStats.won(stats.total),"새로고침","전체 복사","공유하기"}) {
+            layout(root,320,640,"stats140-small");
+            for (String key:new String[]{stats.hours(),AccountStats.won(stats.total),"새로고침","요약 복사","전체 공유"}) {
                 TextView v=text(root,key);
                 assertEquals(key,1,v.getLineCount());
                 assertTrue(key,v.getLayout().getLineWidth(0)<=v.getWidth()+1);

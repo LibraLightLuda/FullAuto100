@@ -50,7 +50,7 @@ final class Accounts {
             }
         }
         var edit=prefs.edit().putString("member."+id,member);
-        if (!previous.equals(member)) edit.remove("stats."+id);
+        if (!previous.equals(member)) edit.remove("stats."+id).remove("roster."+id);
         edit.apply();
         return "";
     }
@@ -63,6 +63,15 @@ final class Accounts {
         if (data==null) return null;
         try { return new AccountStats(data); }
         catch (JSONException | IllegalArgumentException invalid) { return null; }
+    }
+    Roster roster(String id) {
+        try { return new Roster(prefs.getString("roster."+id,"{}")); }
+        catch (JSONException invalid) { return null; }
+    }
+    boolean saveRoster(String id,String member,Roster roster) {
+        if (!matches(id,member) || !ready(id)) return false;
+        prefs.edit().putString("roster."+id,roster.json()).apply();
+        return true;
     }
     boolean saveStats(String id,String member,AccountStats result) {
         if (!matches(id,member) || !ready(id)) return false;
@@ -84,7 +93,7 @@ final class Accounts {
     void delete(String id) {
         order.remove(id);
         prefs.edit().putString("order",String.join(",",order)).putBoolean("delete."+id,true)
-            .remove("stats."+id).remove("member."+id).remove("name."+id).remove("enabled."+id).remove("log."+id).remove("ready."+id).apply();
+            .remove("roster."+id).remove("stats."+id).remove("member."+id).remove("name."+id).remove("enabled."+id).remove("log."+id).remove("ready."+id).apply();
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return;
         try {
             if (ProfileStore.getInstance().deleteProfile(id)) prefs.edit().remove("delete."+id).apply();

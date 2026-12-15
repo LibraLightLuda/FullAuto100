@@ -57,6 +57,31 @@ public class ProfileRunTest {
         assertFalse(prefs.getAll().toString().contains("1234567"));
     }
 
+    @Test public void accountLoadSurvivesStoppedActivityAndAllowsScreenshots() throws Exception {
+        var controller=Robolectric.buildActivity(MainActivity.class).setup();
+        MainActivity a=controller.get();
+        assertEquals(0,a.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE);
+        RunService service=Robolectric.buildService(RunService.class).create().get();
+        var root=new android.widget.LinearLayout(a);
+        var panel=new java.util.concurrent.atomic.AtomicReference<android.view.ViewGroup>();
+        StatsSession session=new StatsSession(a,root,()->fail("unexpected cancellation"));
+        session.start(panel::set);
+        session.onServiceConnected(null,service.onBind(new Intent()));
+        assertNotNull(panel.get());
+        assertNotSame(root,panel.get());
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertTrue("Panel not attached after setup",panel.get().isAttachedToWindow());
+        PowerManager.WakeLock lock=org.robolectric.shadows.ShadowPowerManager.getLatestWakeLock();
+        controller.pause().stop();
+        assertTrue(lock.isHeld());
+        assertTrue(panel.get().isAttachedToWindow());
+        controller.restart().start().resume();
+        session.close();
+        assertFalse(lock.isHeld());
+        service.onDestroy();
+        controller.pause().stop().destroy();
+    }
+
     @Test public void wakeLockReleasedOnCompletionAndCancellation() {
         RunService service=Robolectric.buildService(RunService.class).create().get();
         AtomicInteger cancelled=new AtomicInteger();

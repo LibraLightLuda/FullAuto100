@@ -95,6 +95,16 @@ final class AccountStats {
         for (Group g:groups) out.append("\n").append(g.key).append("  ·  ").append(won(g.amount))
             .append("  /  ").append(num(g.count)).append("건  /  ").append(percent(g));
     }
+    String annualReport() {
+        StringBuilder out=new StringBuilder("로스트아크  ·  누적 플레이 ").append(hours())
+            .append("\nSTOVE 전체 결제  ·  2017~").append(year)
+            .append("\n합계 ").append(won(total)).append("  /  ").append(num(charges.size())).append("건");
+        if (largest!=null) {
+            out.append("\n건당 평균 ").append(won(average()));
+            section(out,"연도별 결제",years);
+        }
+        return out.toString();
+    }
     String report() {
         StringBuilder out=new StringBuilder("로스트아크  ·  플레이 기록\n").append(hours())
             .append("\n").append(num(minutes)).append("분  ·  ").append(num(minutes/1440)).append("일 (24시간 기준)")

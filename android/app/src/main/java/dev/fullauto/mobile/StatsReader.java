@@ -26,6 +26,10 @@ final class StatsReader extends WebViewClient {
     private String identity,script,member;
     private boolean reading,started,closed;
     private AccountStats pending;
+    private Roster roster;
+    private String requested,rosterScript,statsError="";
+    private boolean onlyRoster;
+    private java.util.concurrent.Future<?> photos;
 
     StatsReader(Accounts accounts,String id,Listener listener) {
         this.accounts=accounts;
@@ -33,7 +37,9 @@ final class StatsReader extends WebViewClient {
         this.listener=listener;
     }
     @SuppressLint("SetJavaScriptEnabled")
-    void start(ViewGroup parent) {
+    void start(ViewGroup parent,boolean onlyRoster,String requested) {
+        this.onlyRoster=onlyRoster;
+        this.requested=requested;
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 view=new WebView(parent.getContext());
@@ -41,12 +47,14 @@ final class StatsReader extends WebViewClient {
                 if (!WebViewCompat.getProfile(view).getName().equals(id)) throw new IllegalStateException();
             } else throw new IllegalStateException();
             Shop.configureAutofill(view,true);
-            view.setAlpha(0);
+            if (!(parent instanceof android.widget.FrameLayout)) view.setAlpha(0);
             view.setFocusable(false);
             view.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            parent.addView(view,1,1);
+            int size=parent instanceof android.widget.FrameLayout?-1:1;
+            parent.addView(view,size,size);
             identity="(() => { const n=("+asset("identity.js")+")(); return n?'ready.'+n:''; })()";
             script=asset("stats.js");
+            rosterScript=asset("roster.js");
             WebSettings settings=view.getSettings();
             settings.setJavaScriptEnabled(true);
             settings.setDomStorageEnabled(true);
@@ -94,6 +102,7 @@ final class StatsReader extends WebViewClient {
         if (!allowed(Uri.parse(url))) { fail(LOGIN); return; }
         started=true;
         if (!reading) { check(); return; }
+        if (onlyRoster) { loadRoster(); return; }
         view.evaluateJavascript(script,value->{
             if (view==null) return;
             if (!"true".equals(value)) fail("로스트아크 페이지를 확인하지 못했습니다.");
@@ -107,10 +116,9 @@ final class StatsReader extends WebViewClient {
             if (number.isEmpty()) { handler.postDelayed(this::check,500); return; }
             String digest=MemberKey.digest(number);
             if (!accounts.matches(id,digest)) { fail(LOGIN); return; }
-            if (pending!=null) {
-                if (!digest.equals(member) || !accounts.saveStats(id,member,pending)) { fail(LOGIN); return; }
-                close();
-                listener.finish(pending,"");
+            if (member!=null) {
+                if (!digest.equals(member) || !accounts.ready(id)) { fail(LOGIN); return; }
+                complete();
                 return;
             }
             member=digest;
@@ -128,16 +136,70 @@ final class StatsReader extends WebViewClient {
             if (view==null) return;
             try {
                 JSONObject data=new JSONObject(raw==null?"":raw);
-                if (data.has("error")) { fail(data.getString("error")); return; }
+                if (data.has("error")) { statsError=data.getString("error"); loadRoster(); return; }
                 if (data.has("progress")) {
                     listener.progress(data.getString("progress"));
                     handler.postDelayed(this::poll,350);
                     return;
                 }
                 pending=new AccountStats(raw);
-                verify();
+                loadRoster();
             } catch (JSONException | RuntimeException invalid) { fail("조회 결과가 불완전합니다. 다시 시도해 주세요."); }
         });
+    }
+    private void loadRoster() {
+        handler.removeCallbacksAndMessages(null);
+        handler.postDelayed(this::rosterFailed,180000);
+        listener.progress("대표 캐릭터 확인 중");
+        view.evaluateJavascript(rosterScript.trim()+"("+JSONObject.quote(requested)+")",answer->{
+            if (view==null || !reading) return;
+            if ("true".equals(answer)) pollRoster();
+            else rosterFailed();
+        });
+    }
+    private void pollRoster() {
+        view.evaluateJavascript("location.origin==='https://lostark.game.onstove.com' && window.__faRoster?.()",raw->{
+            if (view==null || !reading) return;
+            try {
+                JSONObject result=new JSONObject(raw==null?"":raw);
+                if (result.has("progress")) {
+                    listener.progress(result.getString("progress"));
+                    handler.postDelayed(this::pollRoster,300);
+                    return;
+                }
+                roster=new Roster(raw);
+                verify();
+            } catch (JSONException | RuntimeException bad) { rosterFailed(); }
+        });
+    }
+    private void rosterFailed() {
+        if (view==null || !reading) return;
+        if (onlyRoster) statsError="캐릭터를 확인하지 못했습니다. 대표 캐릭터명을 확인하세요.";
+        else if (statsError.isEmpty()) statsError="원정대를 불러오지 못했습니다. 대표 설정에서 이름을 확인하세요.";
+        verify();
+    }
+    private void complete() {
+        handler.removeCallbacksAndMessages(null);
+        if (roster==null) { finishRead(); return; }
+        var context=view.getContext().getApplicationContext();
+        listener.progress("캐릭터 외형 저장 중");
+        var worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+        photos=worker.submit(()->{
+            for (JSONObject record:roster.records) {
+                if (Thread.currentThread().isInterrupted()) return;
+                Roster.portrait(context,record.optString("portrait"));
+            }
+            handler.post(this::finishRead);
+        });
+        worker.shutdown();
+        handler.postDelayed(this::finishRead,30000);
+    }
+    private void finishRead() {
+        if (closed) return;
+        if (pending!=null && !accounts.saveStats(id,member,pending)) { fail(LOGIN); return; }
+        if (roster!=null && !accounts.saveRoster(id,member,roster)) { fail(LOGIN); return; }
+        close();
+        listener.finish(pending,statsError);
     }
     private void fail(String message) {
         if (closed) return;
@@ -146,6 +208,7 @@ final class StatsReader extends WebViewClient {
     }
     void close() {
         closed=true;
+        if (photos!=null) photos.cancel(true);
         handler.removeCallbacksAndMessages(null);
         if (view==null) return;
         WebView old=view;
