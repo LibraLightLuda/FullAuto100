@@ -1,7 +1,6 @@
 package dev.fullauto.mobile;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.*;
@@ -18,10 +17,11 @@ import java.util.*;
 final class Shop {
     static final String HOME = "https://reward.onstove.com/ko";
     interface Listener {
+        String authorize(String member);
         void show(String stage, String summary);
         void result(String status, String details);
     }
-    private final Activity activity;
+
     private final String id;
     private final Listener listener;
     private final FrameLayout frame;
@@ -30,22 +30,23 @@ final class Shop {
     private final boolean automatic, prize;
     private final WebView root;
     private boolean disposed, injected, ending;
-    private int ack, generation;
-    private String probe;
+    private int ack, generation, hiddenChecks, loginChecks;
+    private final String probe, identity;
 
-    Shop(Activity activity, FrameLayout frame, String id, boolean automatic, boolean prize, Listener listener) throws IOException {
-        this.activity = activity;
+    Shop(FrameLayout frame, String id, boolean automatic, boolean prize, Listener listener) throws IOException {
+
         this.id = id;
         this.frame = frame;
         this.listener = listener;
         this.automatic = automatic;
         this.prize = prize;
-        probe = asset("probe.js");
+        identity = asset("identity.js");
+        probe = "(" + asset("probe.js") + ")(" + identity + ")";
         root = create(true);
         frame.addView(root);
         if (automatic) {
             // Prevent manual taps from racing a submitted action.
-            View shield = new View(activity);
+            View shield = new View(frame.getContext());
             shield.setClickable(true);
             frame.addView(shield);
             handler.postDelayed(() -> fail("로그인 상태와 미션 화면을 확인하지 못했습니다."), 45000);
@@ -54,7 +55,7 @@ final class Shop {
     }
 
     private String asset(String name) throws IOException {
-        try (InputStream input = activity.getAssets().open(name);
+        try (InputStream input = frame.getContext().getAssets().open(name);
              ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
             for (int n; (n = input.read(buffer)) != -1;) output.write(buffer,0,n);
@@ -76,9 +77,14 @@ final class Shop {
     private WebView create(boolean main) {
         WebView view;
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            view = new WebView(activity);
+            view = new WebView(frame.getContext());
             WebViewCompat.setProfile(view,id);
-            WebViewCompat.getProfile(view).getCookieManager().setAcceptThirdPartyCookies(view,true);
+            var profile = WebViewCompat.getProfile(view);
+            if (!id.equals(profile.getName())) {
+                view.destroy();
+                throw new IllegalStateException("계정 프로필 불일치");
+            }
+            profile.getCookieManager().setAcceptThirdPartyCookies(view,true);
         } else {
             throw new IllegalStateException("WebView 계정 분리를 지원하지 않습니다.");
         }
@@ -180,32 +186,55 @@ final class Shop {
         if (!children.isEmpty()) { listener.show("로그인 창을 닫고 샵으로 돌아오세요",""); return; }
         root.evaluateJavascript(probe, value -> {
             if (disposed || ending) return;
-            if ("\"ready\"".equals(value)) {
+            String number = MemberKey.fromProbe(value);
+            if (!number.isEmpty()) {
+                String denied = listener.authorize(MemberKey.digest(number));
+                if (!denied.isEmpty()) { listener.show(denied,""); return; }
+                ending = true;
                 if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                     WebViewCompat.getProfile(root).getCookieManager().flush();
                 }
                 listener.result("ready","");
             }
-            else listener.show("샵에서 로그인 후 잔액을 확인하세요","");
+            else listener.show("샵에서 로그인 후 회원번호와 잔액을 확인할 수 있어야 합니다.","");
         });
     }
     private void prepare(int current) {
         if (disposed || ending || injected || current != generation) return;
         root.evaluateJavascript(probe,value -> {
             if (disposed || ending || injected || current != generation) return;
-            if ("\"ready\"".equals(value)) start();
+            loginChecks = "\"login\"".equals(value) ? loginChecks + 1 : 0;
+            if (loginChecks >= 10) {
+                fail("로그인이 필요합니다. 로그인 관리에서 다시 연결하세요.");
+                return;
+            }
+            hiddenChecks = "\"hidden\"".equals(value) ? hiddenChecks + 1 : 0;
+            if (hiddenChecks >= 4) {
+                ending = true;
+                listener.result("hidden","WebView 화면이 비활성화되었습니다.");
+                return;
+            }
+            String number = MemberKey.fromProbe(value);
+            if (!number.isEmpty()) {
+                String denied = listener.authorize(MemberKey.digest(number));
+                if (!denied.isEmpty()) { fail(denied); return; }
+                start(number);
+            }
             else {
-                listener.show("\"login\"".equals(value) ? "로그인 확인 중" : "미션 화면 대기 중","");
+                String stage = loginChecks > 0 ? "로그인 확인 중" : "미션 화면 대기 중";
+                if ("\"unknown\"".equals(value)) stage = "STOVE 계정 확인 중";
+                listener.show(stage,"");
                 handler.postDelayed(() -> prepare(current),750);
             }
         });
     }
-    private void start() {
+    private void start(String number) {
         injected = true;
         handler.removeCallbacksAndMessages(null);
         handler.postDelayed(() -> fail("계정 처리 제한 시간 20분을 넘겼습니다."),1200000);
         try {
-            String code = "(() => { if (!(" + asset("mobile.js") + ")(" + prize + ")) return false;\n"
+            String code = "(() => { if (!(" + asset("mobile.js") + ")(" + prize + "," + identity + ","
+                + JSONObject.quote(number) + ")) return false;\n"
                 + asset("stove-100.js") + "\nreturn !!window.stove100; })()";
             root.evaluateJavascript(code,value -> {
                 if (disposed || ending) return;

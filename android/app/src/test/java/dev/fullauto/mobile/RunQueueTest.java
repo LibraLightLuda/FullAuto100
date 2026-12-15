@@ -24,6 +24,25 @@ public class RunQueueTest {
         assertTrue(q.advance("c"));
         assertNull(q.current());
     }
+    @Test public void eachMemberCanStartOnlyOnceEvenWithDelayedCallbacks() {
+        RunQueue queue=new RunQueue(List.of("a","b","c","d"),true);
+        assertEquals("123",MemberKey.fromProbe("\"ready.123\""));
+        for (String bad:List.of("\"login\"","\"ready.0\"","\"ready.123x\"","null","\"hidden\"")) {
+            assertEquals("",MemberKey.fromProbe(bad));
+        }
+        assertTrue(queue.claim("a","first"));
+        assertFalse(queue.claim("a","first"));
+        assertFalse(queue.claim("a","second"));
+        assertTrue(queue.advance("a"));
+        assertFalse(queue.claim("a","second"));
+        assertTrue(queue.claim("b","second"));
+        assertTrue(queue.advance("b"));
+        assertFalse(queue.claim("c","first"));
+        assertTrue(queue.advance("c"));
+        assertTrue(queue.claim("d","third"));
+        assertTrue(queue.advance("d"));
+        assertNull(queue.current());
+    }
     @Test public void cancelRejectsLateFinish() {
         RunQueue q = new RunQueue(Arrays.asList("first","second"), true);
         q.stop();

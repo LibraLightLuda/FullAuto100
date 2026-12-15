@@ -1,7 +1,7 @@
 // The host polls this object. No Java interface is exposed to web content.
-((enterStovePoints) => {
+((enterStovePoints, identity, expected) => {
   if (location.origin !== 'https://reward.onstove.com' || !/^\/ko\/?$/.test(location.pathname)
-      || window.stove100?.running || window.__stove100Background) return false;
+      || !expected || identity() !== expected || document.hidden || window.stove100?.running || window.__stove100Background) return false;
   let request = 0, acknowledged = 0, finished = false;
   const close = async () => {
     const ticket = ++request;
@@ -15,7 +15,7 @@
     options: {enterStovePoints: enterStovePoints === true},
     async click(element) {
       if (location.origin !== 'https://reward.onstove.com' || !/^\/ko(?:\/event|\/)?$/.test(location.pathname)
-          || document.hidden || !element?.isConnected || element.disabled ||
+          || identity() !== expected || document.hidden || !element?.isConnected || element.disabled ||
           element.getAttribute('aria-disabled') === 'true' || window.stove100?.stopped)
         throw Error('화면 또는 버튼이 바뀌어 중지했습니다.');
       element.click();
@@ -24,7 +24,7 @@
     snapshot(ack) {
       if (ack === request) acknowledged = ack;
       const s = window.stove100;
-      if (!s || location.origin !== 'https://reward.onstove.com' || !/^\/ko(?:\/event|\/)?$/.test(location.pathname)) return null;
+      if (!s || identity() !== expected || location.origin !== 'https://reward.onstove.com' || !/^\/ko(?:\/event|\/)?$/.test(location.pathname)) return null;
       const missions = s.missionResults.filter(m => m.status !== 'excluded');
       const received = missions.filter(m => m.received).length;
       const slots = s.slots, bonus = s.drawMilestones;

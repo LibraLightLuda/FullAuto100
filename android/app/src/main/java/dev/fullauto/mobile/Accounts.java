@@ -38,6 +38,20 @@ final class Accounts {
     void enable(String id,boolean value) { prefs.edit().putBoolean("enabled."+id,value).apply(); }
     void ready(String id,boolean value) { prefs.edit().putBoolean("ready."+id,value).apply(); }
     void rename(String id,String name) { prefs.edit().putString("name."+id,name).apply(); }
+    String bind(String id, String member, boolean manual) {
+        if (member.isEmpty() || !order.contains(id)) return "계정을 확인할 수 없습니다.";
+        String previous = prefs.getString("member."+id,"");
+        if (!manual && !previous.isEmpty() && !previous.equals(member)) {
+            return "연결된 계정이 바뀌었습니다. 로그인 관리에서 다시 확인하세요.";
+        }
+        for (String other : order) {
+            if (!other.equals(id) && member.equals(prefs.getString("member."+other,""))) {
+                return "이미 ‘"+name(other)+"’에 연결된 계정입니다.";
+            }
+        }
+        prefs.edit().putString("member."+id,member).apply();
+        return "";
+    }
     void start(String id) { prefs.edit().putString("active",id).apply(); }
     String add(String name) {
         String id = "fa" + UUID.randomUUID().toString().replace("-","");
@@ -53,7 +67,7 @@ final class Accounts {
     void delete(String id) {
         order.remove(id);
         prefs.edit().putString("order",String.join(",",order)).putBoolean("delete."+id,true)
-            .remove("name."+id).remove("enabled."+id).remove("log."+id).remove("ready."+id).apply();
+            .remove("member."+id).remove("name."+id).remove("enabled."+id).remove("log."+id).remove("ready."+id).apply();
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return;
         try {
             if (ProfileStore.getInstance().deleteProfile(id)) prefs.edit().remove("delete."+id).apply();

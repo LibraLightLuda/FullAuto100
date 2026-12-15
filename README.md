@@ -4,9 +4,9 @@
 
 ## Android
 
-**[Android 설치용 APK](https://github.com/LibraLightLuda/FullAuto100/releases/tag/android-v1.0.0)**에서 앱을 받으세요. 여러 STOVE 계정을 각각 연결하고, 선택한 순서대로 미션 보상, 슬롯, 100 플레이크 뽑기와 누적 보상을 처리할 수 있습니다.
+**[Android 설치용 APK](https://github.com/LibraLightLuda/FullAuto100/releases/tag/android-v1.1.0)**에서 앱을 받으세요. 여러 STOVE 계정을 각각 연결하고, 선택한 순서대로 미션 보상, 슬롯, 100 플레이크 뽑기와 누적 보상을 처리할 수 있습니다.
 
-Android 9 이상과 다중 프로필을 지원하는 Android 시스템 WebView가 필요합니다. [설치 및 사용 방법](android/README.md)을 참고하세요.
+v1.1.0은 동일한 STOVE 계정의 중복 처리를 차단하고 화면 잠금 중 실행을 지원합니다. Android 9 이상과 다중 프로필을 지원하는 Android 시스템 WebView가 필요합니다. [설치 및 사용 방법](android/README.md)을 참고하세요.
 
 ## Windows 설치
 

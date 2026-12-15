@@ -22,7 +22,12 @@ public final class MainActivity extends Activity {
     private LinearLayout root;
     private String editing, summary="";
     private final List<String> results=new ArrayList<>();
-    private boolean supported;
+    private boolean supported, visible, waiting, finishing, preparing;
+    private RunDisplay runDisplay;
+    private FrameLayout backgroundPanel;
+    private RunService service;
+    private ServiceConnection connection;
+    private String pendingReport;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -192,7 +197,7 @@ public final class MainActivity extends Activity {
 
     private void help() {
         new AlertDialog.Builder(this).setTitle("FullAuto100  "+BuildConfig.VERSION_NAME)
-            .setMessage("계정마다 STOVE에서 직접 로그인하세요. 로그인 유지 여부는 STOVE 세션에 따릅니다. 같은 계정을 두 번 등록하지 마세요.\n\n실행 중 화면을 켜 두며 앱을 벗어나면 중지합니다. 전송된 요청은 취소되지 않으므로 재실행 전 결과를 확인하세요. 계정 오류는 기록하고 다음 순서로 넘어갑니다.\n\n공식 STOVE 앱이 아닙니다. 기기에 계정별 웹 데이터와 최근 5회 기록을 저장합니다.")
+            .setMessage("계정마다 STOVE에서 직접 로그인하세요. 로그인 유지 여부는 STOVE 세션에 따릅니다. 회원번호를 확인해 중복 등록과 중복 실행을 막습니다.\n\n잠금 실행 모드에서는 실행 중 화면을 잠글 수 있습니다. 화면 유지 모드는 앱을 열어 두세요. 전송된 요청은 취소되지 않으므로 재실행 전 결과를 확인하세요. 계정 오류는 기록하고 다음 순서로 넘어갑니다.\n\n공식 STOVE 앱이 아닙니다. 기기에 계정별 웹 데이터와 최근 5회 기록을 저장합니다.")
             .setNeutralButton("업데이트 확인",(d,i)->checkUpdates(true))
             .setNegativeButton("기록 저장",(d,i)->exportLogs())
             .setPositiveButton("닫기",null).show();
@@ -297,8 +302,14 @@ public final class MainActivity extends Activity {
         FrameLayout panel=new FrameLayout(this);
         flex(root,panel);
         try {
-            shop=new Shop(this,panel,id,false,false,new Shop.Listener() {
-                public void show(String stage,String ignored) {host.setText(stage);}
+            shop=new Shop(panel,id,false,false,new Shop.Listener() {
+                public String authorize(String member) {
+                    return accounts.bind(id,member,true);
+                }
+                public void show(String stage,String ignored) {
+                    host.setText(stage);
+                    if (stage!=null && stage.startsWith("이미 ‘")) toast(stage);
+                }
                 public void result(String status,String message) {
                     if (!id.equals(editing)) return;
                     accounts.ready(id,status.equals("ready"));
@@ -327,21 +338,101 @@ public final class MainActivity extends Activity {
         gap(box,12);
         box.addView(prize);
         gap(box,12);
-        box.addView(label("앱을 벗어나면 전체 실행이 중지됩니다.",13,SUB,false));
+        CheckBox background=new CheckBox(this);
+        background.setText("화면 잠금 중에도 실행");
+        background.setChecked(true);
+        background.setTextColor(INK);
+        box.addView(background);
+        box.addView(label("잠금 실행 준비가 끝나면 전원 버튼으로 화면을 끌 수 있습니다. 화면 유지 모드에서는 앱을 열어 두세요.",13,SUB,false));
         ScrollView scroll=new ScrollView(this);scroll.addView(box);
         new AlertDialog.Builder(this).setTitle("실행 순서와 사용량 확인").setView(scroll)
             .setNegativeButton("취소",null).setPositiveButton("실행 시작",(d,i)->{
                 results.clear();
                 queue=new RunQueue(ids,prize.isChecked());
-                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                next();
+                keepAwake(true);
+                if (background.isChecked()) prepareBackground();
+                else next();
             }).show();
     }
+    private void keepAwake(boolean active) {
+        root.setKeepScreenOn(active);
+        if (active) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private void prepareBackground() {
+        RunQueue run=queue;
+        preparing=true;
+        root.removeAllViews();
+        LinearLayout box=column(20);
+        box.addView(label("잠금 실행 준비 중",18,INK,true));
+        box.addView(button("전체 중지",WHITE,RED,this::stop));
+        root.addView(box);
+        Intent intent=new Intent(this,RunService.class);
+        ServiceConnection pending=new ServiceConnection() {
+            public void onServiceConnected(ComponentName name,android.os.IBinder binder) {
+                if (queue!=run || connection!=this || !preparing) return;
+                service=((RunService.Connection)binder).service();
+                if (!service.attach(()->{ if (queue==run) stop(); })) {
+                    fallback();
+                    return;
+                }
+                try {
+                    runDisplay=new RunDisplay();
+                    backgroundPanel=runDisplay.open(MainActivity.this,()->{if (queue==run) stop();});
+                } catch (RuntimeException unsupported) {
+                    fallback();
+                    return;
+                }
+                preparing=false;
+                next();
+            }
+            public void onServiceDisconnected(ComponentName name) {
+                if (queue==run && connection==this) stop();
+            }
+        };
+        try {
+            startForegroundService(intent);
+            if (!bindService(intent,pending,BIND_AUTO_CREATE)) {
+                fallback();
+                return;
+            }
+            connection=pending;
+            root.postDelayed(()->{ if (queue==run && preparing) fallback(); },5000);
+        } catch (RuntimeException unavailable) {
+            fallback();
+        }
+    }
+
+    private void closeBackground() {
+        preparing=false;
+        backgroundPanel=null;
+        if (runDisplay!=null) { runDisplay.close(); runDisplay=null; }
+        if (service!=null) { service.finishRun(); service=null; }
+        if (connection!=null) {
+            unbindService(connection);
+            connection=null;
+        }
+        stopService(new Intent(this,RunService.class));
+    }
+
+    private void fallback() {
+        closeBackground();
+        toast("잠금 실행을 준비할 수 없어 화면 유지 모드로 전환합니다.");
+        next();
+    }
+
     private void next() {
         RunQueue run=queue;
-        if (run==null) return;
+        if (run==null || preparing || shop!=null) return;
         String id=run.current();
         if (id==null) {finishQueue("순차 실행 결과");return;}
+        if (!visible && backgroundPanel==null) { waiting=true; return; }
+        waiting=false;
+        if (service!=null) {
+            try { service.account(run.progress()); }
+            catch (RuntimeException unavailable) { fallback(); return; }
+        }
         accounts.start(id);
         summary="";
         root.removeAllViews();
@@ -349,18 +440,56 @@ public final class MainActivity extends Activity {
         flex(top,label(run.progress()+"    "+accounts.name(id),18,INK,true));
         top.addView(button("전체 중지",WHITE,RED,this::stop));
         header.addView(top);
-        TextView stage=label("플레이크샵 연결 중",15,TEAL,true), stats=label("미션 화면을 기다리고 있습니다.",14,SUB,false);
-        header.addView(stage);header.addView(stats);
+        TextView stage=label("플레이크샵 연결 중",15,TEAL,true);
+        TextView stats=label("미션 화면을 기다리고 있습니다.",14,SUB,false);
+        header.addView(stage);
+        header.addView(stats);
         root.addView(header);
-        FrameLayout panel=new FrameLayout(this);
-        flex(root,panel);
+        FrameLayout panel;
+        boolean virtual=backgroundPanel!=null;
+        TextView mode=label(virtual?"잠금 실행 확인 중":"화면 유지 모드 · 앱을 열어 두세요.",14,TEAL,true);
+        header.addView(mode);
+        if (virtual) {
+            panel=backgroundPanel;
+            LinearLayout status=column(18);
+            status.setBackground(fill(INK,20));
+            status.addView(label("계정 처리 순서",16,MINT,true));
+            for (String selected:run.ids()) {
+                String prefix=selected.equals(id)?"진행 중    ":run.finished(selected)?"처리 종료    ":"대기    ";
+                status.addView(label(prefix+accounts.name(selected),15,WHITE,false));
+            }
+            ScrollView scroll=new ScrollView(this);
+            scroll.addView(status);
+            flex(root,scroll);
+        } else {
+            panel=new FrameLayout(this);
+            flex(root,panel);
+        }
         Shop.Listener listener=new Shop.Listener() {
+            public String authorize(String member) {
+                if (run!=queue || !id.equals(run.current())) return "실행이 종료되었습니다.";
+                String reason=accounts.bind(id,member,false);
+                if (!reason.isEmpty()) {
+                    accounts.ready(id,false);
+                    return reason;
+                }
+                if (!run.claim(id,member)) return "이번 실행에서 이미 처리한 계정입니다.";
+                if (virtual) mode.setText("잠금 실행 중 · 전원 버튼으로 화면을 끌 수 있습니다.");
+                return "";
+            }
             public void show(String text,String progress) {
                 stage.setText(text);
                 if (!progress.isEmpty()) {summary=progress;stats.setText(progress);}
             }
             public void result(String status,String details) {
-                if (run!=queue || !run.advance(id)) return;
+                if (run!=queue || !id.equals(run.current())) return;
+                if (status.equals("hidden") && virtual) {
+                    // This callback is emitted only before authorizing or dispatching any action.
+                    dispose();
+                    fallback();
+                    return;
+                }
+                if (!run.advance(id)) return;
                 String title=switch(status) {
                     case "complete" -> "완료";
                     case "partial" -> "일부 미완료";
@@ -373,9 +502,14 @@ public final class MainActivity extends Activity {
                 root.post(()->{if (run==queue) next();});
             }
         };
-        try {shop=new Shop(this,panel,id,true,run.prize,listener);}
-        catch(IOException|RuntimeException e) {listener.result("error","이 계정의 웹 프로필을 열지 못했습니다.");}
+        try { shop=new Shop(panel,id,true,run.prize,listener); }
+        catch(IOException|RuntimeException e) {
+            panel.removeAllViews();
+            if (virtual) fallback();
+            else listener.result("error","이 계정의 웹 프로필을 열지 못했습니다.");
+        }
     }
+
     private void stop() {
         if (queue==null) return;
         String id=queue.current();
@@ -389,9 +523,14 @@ public final class MainActivity extends Activity {
     private void finishQueue(String title) {
         queue=null;
         dispose();
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        closeBackground();
+        waiting=false;
+        keepAwake(false);
+        if (finishing || isFinishing() || isDestroyed()) return;
         dashboard();
-        if (!isFinishing() && !isDestroyed()) info(title,String.join("\n\n",results));
+        String report=results.isEmpty()?"실행을 시작하기 전에 중지했습니다.":String.join("\n\n",results);
+        if (visible) info(title,report);
+        else pendingReport=title+"\n\n"+report;
     }
     // API 33+ uses the dispatcher registered in onCreate.
     @android.annotation.SuppressLint("GestureBackNavigation")
@@ -401,11 +540,43 @@ public final class MainActivity extends Activity {
         else if (editing!=null) { if (!shop.back()) leaveLogin(); }
         else finish();
     }
+    @Override protected void onStart() {
+        super.onStart();
+        visible=true;
+        if (queue!=null) {
+            keepAwake(true);
+            if (waiting) next();
+        }
+        if (pendingReport!=null) {
+            info("실행 기록",pendingReport);
+            pendingReport=null;
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && queue!=null) keepAwake(true);
+    }
+
     @Override protected void onStop() {
-        if (queue!=null) stop();
+        visible=false;
+        if (queue!=null && backgroundPanel==null && !preparing && shop!=null) {
+            String id=queue.current();
+            if (id!=null) {
+                String reason="앱이 비활성화되어 중단했습니다. 실행 결과를 확인하세요.";
+                accounts.record(id,"중단됨",summary+"\n"+reason);
+                results.add(accounts.name(id)+"    중단됨\n"+reason);
+                queue.advance(id);
+            }
+            dispose();
+            waiting=true;
+        }
         super.onStop();
     }
+
     @Override protected void onDestroy() {
+        finishing=true;
+        if (queue!=null) stop();
         dispose();
         super.onDestroy();
     }

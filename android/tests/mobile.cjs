@@ -5,10 +5,75 @@ const {chromium} = require('playwright');
 const read = name => fs.readFileSync(path.resolve(__dirname,name),'utf8');
 const engine = read('../../outputs/stove-100.js');
 const bridge = read('../app/src/main/assets/mobile.js');
-const probe = read('../app/src/main/assets/probe.js');
+const identity = read('../app/src/main/assets/identity.js');
+const probe = '(' + read('../app/src/main/assets/probe.js') + ')(' + identity + ')';
+const mockMember = async (page, memberNo) => page.evaluate(memberNo => {
+  let root = document.getElementById('__nuxt');
+  if (!root) {
+    root = document.createElement('div');
+    root.id = '__nuxt';
+    document.body.append(root);
+  }
+  const state = {'$s@seed-next/nuxt-auth___auth':{member:{memberNo}}};
+  root.__vue_app__ = {config:{globalProperties:{$nuxt:{payload:{state}}}}};
+},memberNo);
 const fixtureSource = read('../../outputs/stove100-background.test.cjs');
 const fixture = fixtureSource.slice(fixtureSource.indexOf('function fixture('),fixtureSource.indexOf('async function until'));
-const code = '(() => { if (!(' + bridge + ')(false)) return false;\n' + engine + '\nreturn !!window.stove100; })()';
+const buildCode = (expected, prize=false) =>
+  '(() => { if (!(' + bridge + ')(' + prize + ',' + identity + ',' + JSON.stringify(expected) +
+  ')) return false;\n' + engine + '\nreturn !!window.stove100; })()';
+const code = buildCode('1001');
+
+async function checkAccounts(browser) {
+  const profiles = [];
+  const members = ['101','202','101','303'];
+  try {
+    for (const member of members) {
+      const ctx = await browser.newContext({viewport:{width:390,height:560},isMobile:true});
+      profiles.push(ctx);
+      await ctx.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
+      const page = await ctx.newPage();
+      await page.goto('https://reward.onstove.com/ko');
+      await page.evaluate(id=>{
+        document.cookie='mockUser='+id+'; Secure; Path=/';
+        localStorage.setItem('mockUser',id);
+      },member);
+      await page.close();
+    }
+    const started = new Set();
+    const draws = [];
+    for (const [index,ctx] of profiles.entries()) {
+      const page = await ctx.newPage();
+      await page.goto('https://reward.onstove.com/ko');
+      const [member, cookie] = await page.evaluate(()=>[localStorage.getItem('mockUser'),document.cookie]);
+      assert.equal(member,members[index]);
+      assert.equal(cookie,'mockUser='+member);
+      await page.evaluate('('+fixture+')({done:true,draws:29})');
+      await mockMember(page,member);
+      assert.equal(await page.evaluate(probe),'ready.'+member);
+      assert.equal(await page.evaluate(buildCode('999')),false);
+      if (started.has(member)) {
+        assert.deepEqual(await page.evaluate(()=>window.audit),[]);
+        await page.close();
+        continue;
+      }
+      started.add(member);
+      assert.equal(await page.evaluate(buildCode(member)),true);
+      await page.waitForFunction(()=>window.stove100 && !window.stove100.running,null,{timeout:15000});
+      const snapshot = await page.evaluate(()=>window.__stove100Background.snapshot(0));
+      assert.equal(snapshot.status,'complete');
+      const actions = await page.evaluate(()=>window.audit.filter(event=>event.name==='draw').length);
+      assert.equal(actions,1);
+      draws.push(member);
+      await page.close();
+    }
+    assert.deepEqual(draws,['101','202','303']);
+    console.log('PASS: four isolated browser sessions, three distinct member runs',draws);
+  } finally {
+    for (const ctx of profiles) await ctx.close();
+  }
+}
+
 (async()=>{
  const browser=await chromium.launch({headless:true});
  try {
@@ -22,7 +87,9 @@ const code = '(() => { if (!(' + bridge + ')(false)) return false;\n' + engine +
    await page.goto('https://reward.onstove.com/ko');
    assert.equal(await page.evaluate(probe),'waiting');
    await page.evaluate('('+fixture+')('+JSON.stringify(opts)+')');
-   assert.equal(await page.evaluate(probe),'ready');
+   assert.equal(await page.evaluate(probe),'unknown');
+   await mockMember(page,1001);
+   assert.equal(await page.evaluate(probe),'ready.1001');
    await page.evaluate(()=>document.body.insertAdjacentHTML('afterbegin','<button id="auth">로그인</button>'));
    assert.equal(await page.evaluate(probe),'login');
    await page.evaluate(()=>document.getElementById('auth').remove());
@@ -65,7 +132,8 @@ const code = '(() => { if (!(' + bridge + ')(false)) return false;\n' + engine +
    await prizePage.goto('https://reward.onstove.com/ko');
    await prizePage.evaluate('('+prizeFixture+')({})');
    await prizePage.evaluate(()=>delete window.__stove100Background);
-   assert.equal(await prizePage.evaluate(enabled?code.replace(')(false)) return false;',')(true)) return false;'):code),true);
+   await mockMember(prizePage,'1001');
+   assert.equal(await prizePage.evaluate(buildCode('1001',enabled)),true);
    let ack=0, state;
    const end=Date.now()+30000;
    do {
@@ -82,6 +150,24 @@ const code = '(() => { if (!(' + bridge + ')(false)) return false;\n' + engine +
   const page=await browser.newPage();
   assert.equal(await page.evaluate(probe),'outside');
   assert.equal(await page.evaluate(code),false);
+  const switched = await browser.newPage();
+  await switched.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<button>받기</button>'}));
+  await switched.goto('https://reward.onstove.com/ko');
+  await mockMember(switched,'1001');
+  assert.equal(await switched.evaluate('('+bridge+')(false,'+identity+',"1001")'),true);
+  await mockMember(switched,'2002');
+  const outcome = await switched.evaluate(async()=>{
+    const button = document.querySelector('button');
+    let clicks = 0;
+    button.onclick = ()=>clicks++;
+    try { await window.__stove100Background.click(button); }
+    catch { return {blocked:true,clicks}; }
+    return {blocked:false,clicks};
+  });
+  assert.deepEqual(outcome,{blocked:true,clicks:0});
+  await switched.close();
+  console.log('PASS: account change prevented a queued claim');
+  await checkAccounts(browser);
   console.log('PASS mobile bridge');
  } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
