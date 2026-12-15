@@ -1,0 +1,84 @@
+package dev.fullauto.mobile;
+
+import android.content.SharedPreferences;
+import androidx.webkit.ProfileStore;
+import androidx.webkit.WebViewFeature;
+import org.json.JSONArray;
+import org.json.JSONException;
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+final class Accounts {
+    final List<String> order = new ArrayList<>();
+    private final SharedPreferences prefs;
+    Accounts(SharedPreferences prefs) {
+        this.prefs = prefs;
+        for (String id : prefs.getString("order","").split(",")) {
+            if (!id.isEmpty()) order.add(id);
+        }
+        String interrupted = prefs.getString("active","");
+        if (order.contains(interrupted)) record(interrupted,"중단됨","앱 종료 전 마지막 결과를 확인하세요.");
+        clean();
+    }
+    private void clean() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return;
+        for (String key : prefs.getAll().keySet()) {
+            if (!key.startsWith("delete.")) continue;
+            try {
+                ProfileStore.getInstance().deleteProfile(key.substring(7));
+                prefs.edit().remove(key).apply();
+            } catch (IllegalStateException inMemory) {
+                // A loaded profile can be deleted only on the next cold start.
+            }
+        }
+    }
+    String name(String id) { return prefs.getString("name."+id,""); }
+    boolean ready(String id) { return prefs.getBoolean("ready."+id,false); }
+    boolean enabled(String id) { return ready(id) && prefs.getBoolean("enabled."+id,true); }
+    void enable(String id,boolean value) { prefs.edit().putBoolean("enabled."+id,value).apply(); }
+    void ready(String id,boolean value) { prefs.edit().putBoolean("ready."+id,value).apply(); }
+    void rename(String id,String name) { prefs.edit().putString("name."+id,name).apply(); }
+    void start(String id) { prefs.edit().putString("active",id).apply(); }
+    String add(String name) {
+        String id = "fa" + UUID.randomUUID().toString().replace("-","");
+        order.add(id);
+        prefs.edit().putString("name."+id,name).putString("order",String.join(",",order)).apply();
+        return id;
+    }
+    void move(String id,int delta) {
+        int index = order.indexOf(id);
+        Collections.swap(order,index,index+delta);
+        prefs.edit().putString("order",String.join(",",order)).apply();
+    }
+    void delete(String id) {
+        order.remove(id);
+        prefs.edit().putString("order",String.join(",",order)).putBoolean("delete."+id,true)
+            .remove("name."+id).remove("enabled."+id).remove("log."+id).remove("ready."+id).apply();
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return;
+        try {
+            if (ProfileStore.getInstance().deleteProfile(id)) prefs.edit().remove("delete."+id).apply();
+        } catch (IllegalStateException loaded) {
+            var profile = ProfileStore.getInstance().getProfile(id);
+            if (profile != null) {
+                profile.getCookieManager().removeAllCookies(null);
+                profile.getWebStorage().deleteAllData();
+            }
+        }
+    }
+    List<String> selected() {
+        List<String> ids = new ArrayList<>();
+        for (String id : order) if (enabled(id)) ids.add(id);
+        return ids;
+    }
+    JSONArray logs(String id) {
+        try { return new JSONArray(prefs.getString("log."+id,"[]")); }
+        catch (JSONException e) { return new JSONArray(); }
+    }
+    void record(String id,String title,String details) {
+        String time = new SimpleDateFormat("MM.dd  HH:mm", Locale.KOREA).format(new Date());
+        JSONArray recent = new JSONArray().put(time + "    " + title + "\n" + details.trim());
+        JSONArray old = logs(id);
+        for (int i=0; i<Math.min(old.length(),4); i++) recent.put(old.optString(i));
+        prefs.edit().putString("log."+id,recent.toString()).remove("active").apply();
+    }
+}

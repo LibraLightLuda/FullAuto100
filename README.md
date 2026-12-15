@@ -2,7 +2,13 @@
 
 스토브 플레이크샵의 미션 보상과 오늘 남은 100 플레이크 캡슐 뽑기를 순서대로 처리하는 크롬 확장 프로그램입니다. Windows 설치 도우미가 포함됩니다.
 
-## 설치
+## Android
+
+**[Android 설치용 APK](https://github.com/LibraLightLuda/FullAuto100/releases/tag/android-v1.0.0)**에서 앱을 받으세요. 여러 STOVE 계정을 각각 연결하고, 선택한 순서대로 미션 보상, 슬롯, 100 플레이크 뽑기와 누적 보상을 처리할 수 있습니다.
+
+Android 9 이상과 다중 프로필을 지원하는 Android 시스템 WebView가 필요합니다. [설치 및 사용 방법](android/README.md)을 참고하세요.
+
+## Windows 설치
 
 1. [최신 릴리즈](https://github.com/LibraLightLuda/FullAuto100/releases/latest)에서 설치 EXE를 받습니다.
 2. EXE에서 **설치하고 크롬 열기**를 누릅니다. 기본 폴더나 최근 설치 폴더에 파일을 넣고 폴더 경로를 복사한 뒤 Chrome 확장 관리를 엽니다. 다른 폴더가 필요하면 **설치 폴더 변경**을 누릅니다.

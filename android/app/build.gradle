@@ -1,0 +1,40 @@
+plugins { id 'com.android.application' version '8.13.2' }
+
+android {
+    namespace 'dev.fullauto.mobile'
+    compileSdk 36
+    buildFeatures { buildConfig true }
+    defaultConfig {
+        applicationId 'dev.fullauto.mobile'
+        minSdk 28
+        targetSdk 36
+        versionCode 1
+        versionName '1.0.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    if (System.getenv("FULLAUTO_KEYSTORE")) {
+        signingConfigs {
+            localRelease {
+                storeFile file(System.getenv("FULLAUTO_KEYSTORE"))
+                storePassword System.getenv("FULLAUTO_PASSWORD")
+                keyAlias "fullauto"
+                keyPassword System.getenv("FULLAUTO_PASSWORD")
+            }
+        }
+        buildTypes.release.signingConfig signingConfigs.localRelease
+    }
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir("engine"))
+}
+def syncEngine = tasks.register("syncEngine", Sync) {
+    from("../../outputs/stove-100.js")
+    into(layout.buildDirectory.dir("engine"))
+    doFirst { if (!file("../../outputs/stove-100.js").exists()) throw new GradleException("Missing stove-100.js") }
+}
+preBuild.dependsOn(syncEngine)
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    testImplementation 'junit:junit:4.13.2'
+}
