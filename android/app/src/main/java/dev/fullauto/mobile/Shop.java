@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.*;
 import android.view.*;
+import android.view.autofill.AutofillManager;
 import android.webkit.*;
 import android.widget.FrameLayout;
 import androidx.webkit.WebViewCompat;
@@ -29,7 +30,7 @@ final class Shop {
     private final ArrayList<WebView> children = new ArrayList<>();
     private final boolean automatic, prize;
     private final WebView root;
-    private boolean disposed, injected, ending;
+    private boolean disposed, injected, ending, loginVerified;
     private int ack, generation, hiddenChecks, loginChecks;
     private final String probe, identity;
 
@@ -73,6 +74,19 @@ final class Shop {
         handler.post(() -> { if (!disposed) listener.result("error",message); });
     }
 
+    static void configureAutofill(WebView view,boolean automatic) {
+        view.setImportantForAutofill(automatic ? View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            : View.IMPORTANT_FOR_AUTOFILL_YES);
+    }
+
+    private void finishAutofill(boolean verified) {
+        if (automatic) return;
+        AutofillManager autofill=frame.getContext().getSystemService(AutofillManager.class);
+        if (autofill==null || !autofill.isEnabled()) return;
+        if (verified) autofill.commit();
+        else autofill.cancel();
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private WebView create(boolean main) {
         WebView view;
@@ -88,6 +102,7 @@ final class Shop {
         } else {
             throw new IllegalStateException("WebView 계정 분리를 지원하지 않습니다.");
         }
+        configureAutofill(view,automatic);
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -194,6 +209,8 @@ final class Shop {
                 if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                     WebViewCompat.getProfile(root).getCookieManager().flush();
                 }
+                loginVerified=true;
+                finishAutofill(true);
                 listener.result("ready","");
             }
             else listener.show("샵에서 로그인 후 회원번호와 잔액을 확인할 수 있어야 합니다.","");
@@ -263,6 +280,7 @@ final class Shop {
     void dispose() {
         if (disposed) return;
         disposed = true;
+        if (!loginVerified) finishAutofill(false);
         handler.removeCallbacksAndMessages(null);
         closeChildren();
         frame.removeAllViews();

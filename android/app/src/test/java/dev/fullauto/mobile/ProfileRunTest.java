@@ -16,6 +16,20 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28)
 public class ProfileRunTest {
+    @Test public void webLoginParticipatesInAutofillWhileAutomationDoesNot() {
+        var activity=Robolectric.buildActivity(android.app.Activity.class).setup();
+        var view=new android.webkit.WebView(activity.get());
+        try {
+            Shop.configureAutofill(view,false);
+            assertEquals(android.view.View.IMPORTANT_FOR_AUTOFILL_YES,view.getImportantForAutofill());
+            Shop.configureAutofill(view,true);
+            assertEquals(android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS,view.getImportantForAutofill());
+        } finally {
+            view.destroy();
+            activity.pause().stop().destroy();
+        }
+    }
+
     @Test public void duplicateLoginBetweenDifferentProfilesIsBlockedAcrossRestarts() {
         SharedPreferences prefs=RuntimeEnvironment.getApplication().getSharedPreferences("test",Context.MODE_PRIVATE);
         Accounts records=new Accounts(prefs);

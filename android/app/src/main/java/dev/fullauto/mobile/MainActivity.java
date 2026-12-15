@@ -371,6 +371,7 @@ public final class MainActivity extends Activity {
     }
     private void editName(String id) {
         EditText input=new EditText(this);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         input.setHint("예) 주 계정");
         input.setSingleLine();
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(24)});
@@ -432,6 +433,10 @@ public final class MainActivity extends Activity {
         gap(header,8);
         TextView host=label("reward.onstove.com",CAPTION_SP,SUB,false);
         header.addView(host);
+        var autofill=getSystemService(android.view.autofill.AutofillManager.class);
+        if (autofill!=null && !autofill.isEnabled()) {
+            header.addView(label("자동완성을 쓰려면 기기 설정에서 비밀번호 관리자를 선택하세요.",CAPTION_SP,SUB,false));
+        }
         gap(header,8);
         LinearLayout actions=row();
         flex(actions,button("샵으로",PALE,TEAL,()->shop.home()));
