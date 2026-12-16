@@ -4,54 +4,95 @@ import android.content.SharedPreferences;
 import org.json.*;
 import java.io.*;
 import java.net.*;
+import java.nio.charset.StandardCharsets;
 import java.util.regex.*;
+import javax.net.ssl.HttpsURLConnection;
 
 final class Releases {
     static final String BASE="https://github.com/LibraLightLuda/FullAuto100/releases";
+    static final long MAX_APK=128L*1024*1024;
     private static final Pattern APK=Pattern.compile("FullAuto100-Android-v(\\d{1,6}\\.\\d{1,6}\\.\\d{1,6})\\.apk");
+
+    record Update(String version,String url,String digest,long size) {
+        String page() { return BASE+"/tag/android-v"+version; }
+        boolean downloadable() { return digest.matches("sha256:[a-f0-9]{64}") && size>0 && size<=MAX_APK; }
+    }
+
     static boolean newer(String a,String b) {
-        String[] x=a.split("\\."),y=b.split("\\.");
-        for(int i=0;i<3;i++) {
+        String[] x=a.split("\\."), y=b.split("\\.");
+        for (int i=0;i<3;i++) {
             int diff=Integer.parseInt(x[i])-Integer.parseInt(y[i]);
-            if(diff!=0) return diff>0;
+            if (diff!=0) return diff>0;
         }
         return false;
     }
-    static String latest(SharedPreferences prefs,boolean force) throws IOException,JSONException {
+
+    static Update select(JSONArray releases) {
+        Update latest=null;
+        for (int i=0;i<releases.length();i++) {
+            JSONObject release=releases.optJSONObject(i);
+            if (release==null || release.optBoolean("draft") || release.optBoolean("prerelease")) continue;
+            JSONArray assets=release.optJSONArray("assets");
+            if (assets==null) continue;
+            for (int k=0;k<assets.length();k++) {
+                JSONObject asset=assets.optJSONObject(k);
+                if (asset==null || !"uploaded".equals(asset.optString("state"))) continue;
+                Matcher apk=APK.matcher(asset.optString("name"));
+                if (!apk.matches()) continue;
+                String version=apk.group(1), tag="android-v"+version;
+                String url=BASE+"/download/"+tag+"/"+apk.group();
+                if (!tag.equals(release.optString("tag_name")) || !url.equals(asset.optString("browser_download_url"))) continue;
+                if (latest==null || newer(version,latest.version())) {
+                    latest=new Update(version,url,asset.optString("digest",""),asset.optLong("size"));
+                }
+            }
+        }
+        return latest;
+    }
+
+    static Update latest(SharedPreferences prefs,boolean force) throws IOException,JSONException {
         long now=System.currentTimeMillis();
-        if(!force && now-prefs.getLong("checked",0)<86400000) return prefs.getString("apk","");
-        HttpURLConnection connection=(HttpURLConnection)new URL(
-            "https://api.github.com/repos/LibraLightLuda/FullAuto100/releases?per_page=30").openConnection();
-        connection.setConnectTimeout(9000);
-        connection.setReadTimeout(9000);
-        connection.setInstanceFollowRedirects(false);
+        long checked=prefs.getLong("verifiedReleaseChecked",0);
+        if (!force && checked<=now && now-checked<86_400_000L) {
+            try { return select(new JSONArray(prefs.getString("verifiedRelease","[]"))); }
+            catch (JSONException invalidCache) { /* Refresh release data. */ }
+        }
+        HttpsURLConnection connection=connect(new URL(
+            "https://api.github.com/repos/LibraLightLuda/FullAuto100/releases?per_page=30"),9000);
+        connection.setRequestProperty("Accept","application/vnd.github+json");
         try {
-            if(connection.getResponseCode()!=200) throw new IOException();
-            StringBuilder body=new StringBuilder();
-            try(BufferedReader reader=new BufferedReader(new InputStreamReader(connection.getInputStream(),"UTF-8"))) {
-                for(String line;(line=reader.readLine())!=null;) {
-                    body.append(line);
-                    if(body.length()>4000000) throw new IOException();
-                }
+            if (connection.getResponseCode()!=200) throw new IOException("GitHub release list unavailable");
+            JSONArray releases=new JSONArray(read(connection.getInputStream(),4_000_000));
+            Update update=select(releases);
+            JSONArray cached=new JSONArray();
+            if (update!=null) {
+                cached.put(new JSONObject().put("tag_name","android-v"+update.version())
+                    .put("assets",new JSONArray().put(new JSONObject()
+                        .put("state","uploaded").put("name","FullAuto100-Android-v"+update.version()+".apk")
+                        .put("browser_download_url",update.url()).put("digest",update.digest()).put("size",update.size()))));
             }
-            JSONArray releases=new JSONArray(body.toString());
-            String latest="";
-            for(int i=0;i<releases.length();i++) {
-                JSONObject release=releases.getJSONObject(i);
-                if(release.optBoolean("draft")||release.optBoolean("prerelease")) continue;
-                JSONArray assets=release.getJSONArray("assets");
-                for(int k=0;k<assets.length();k++) {
-                    JSONObject asset=assets.getJSONObject(k);
-                    Matcher match=APK.matcher(asset.getString("name"));
-                    if(!match.matches()) continue;
-                    String version=match.group(1);
-                    String expected=BASE+"/download/"+release.getString("tag_name")+"/"+match.group();
-                    if(expected.equals(asset.getString("browser_download_url")) &&
-                        (latest.isEmpty()||newer(version,latest))) latest=version;
-                }
+            prefs.edit().putLong("verifiedReleaseChecked",now).putString("verifiedRelease",cached.toString()).apply();
+            return update;
+        } finally { connection.disconnect(); }
+    }
+
+    static HttpsURLConnection connect(URL url,int timeout) throws IOException {
+        HttpsURLConnection connection=(HttpsURLConnection)url.openConnection();
+        connection.setConnectTimeout(timeout);
+        connection.setReadTimeout(timeout);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestProperty("User-Agent","FullAuto100-Android/"+BuildConfig.VERSION_NAME);
+        return connection;
+    }
+
+    private static String read(InputStream input,int limit) throws IOException {
+        try (InputStream stream=input; ByteArrayOutputStream bytes=new ByteArrayOutputStream()) {
+            byte[] buffer=new byte[8192];
+            for (int count;(count=stream.read(buffer))!=-1;) {
+                if (bytes.size()+count>limit) throw new IOException("GitHub response too large");
+                bytes.write(buffer,0,count);
             }
-            prefs.edit().putLong("checked",now).putString("apk",latest).apply();
-            return latest;
-        } finally {connection.disconnect();}
+            return bytes.toString(StandardCharsets.UTF_8.name());
+        }
     }
 }

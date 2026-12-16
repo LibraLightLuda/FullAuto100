@@ -34,6 +34,7 @@ public final class MainActivity extends Activity {
     private ServiceConnection connection;
     private String pendingReport;
     private HeaderArt headerArt;
+    private UpdateFlow updates;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -56,7 +57,8 @@ public final class MainActivity extends Activity {
         catch (RuntimeException e) { supported=false; }
         if (supported) accounts=new Accounts(getSharedPreferences("profiles",MODE_PRIVATE));
         dashboard();
-        checkUpdates(false);
+        updates=new UpdateFlow(this,()->queue==null && editing==null && stats==null);
+        updates.check(false);
     }
     int dp(int units) {return Math.round(units*getResources().getDisplayMetrics().density);}
     LinearLayout column(int pad) {
@@ -341,28 +343,9 @@ public final class MainActivity extends Activity {
     private void help() {
         new AlertDialog.Builder(this).setTitle("FullAuto100  "+BuildConfig.VERSION_NAME)
             .setMessage("계정마다 STOVE에서 직접 로그인하세요. 로그인 유지 여부는 STOVE 세션에 따릅니다. 회원번호를 확인해 중복 등록과 중복 실행을 막습니다.\n\n잠금 실행 모드에서는 실행 중 화면을 잠글 수 있습니다. 화면 유지 모드는 앱을 열어 두세요. 전송된 요청은 취소되지 않으므로 재실행 전 결과를 확인하세요. 계정 오류는 기록하고 다음 순서로 넘어갑니다.\n\n공식 STOVE 앱이 아닙니다. 기기에 계정별 웹 데이터와 최근 5회 기록을 저장합니다.")
-            .setNeutralButton("업데이트 확인",(d,i)->checkUpdates(true))
+            .setNeutralButton("업데이트 확인",(d,i)->updates.check(true))
             .setNegativeButton("기록 저장",(d,i)->exportLogs())
             .setPositiveButton("닫기",null).show();
-    }
-    private void checkUpdates(boolean force) {
-        if (force) toast("Android 릴리즈를 확인합니다.");
-        new Thread(()->{
-            try {
-                String version=Releases.latest(getSharedPreferences("release",MODE_PRIVATE),force);
-                runOnUiThread(()->{
-                    if (isFinishing() || isDestroyed() || queue!=null || editing!=null || !hasWindowFocus() && !force) return;
-                    if (!version.isEmpty() && Releases.newer(version,BuildConfig.VERSION_NAME)) {
-                        new AlertDialog.Builder(this).setTitle("새 Android 버전 "+version)
-                            .setMessage("GitHub 릴리즈에서 Android용 APK를 확인하세요.")
-                            .setPositiveButton("릴리즈 열기",(d,i)->{
-                                try {startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(Releases.BASE)));}
-                                catch (ActivityNotFoundException e) {toast("브라우저가 필요합니다.");}
-                            }).setNegativeButton("닫기",null).show();
-                    } else if (force) toast(version.isEmpty()?"최근 공개 릴리즈에 Android APK가 없습니다.":"새 Android 버전이 없습니다.");
-                });
-            } catch(Exception e) { if(force) runOnUiThread(()->toast("업데이트 확인 실패 · 네트워크를 확인하세요.")); }
-        }).start();
     }
     private void exportLogs() {
         if (accounts==null || accounts.order.isEmpty()) {toast("등록한 계정이 없습니다.");return;}
@@ -373,6 +356,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        updates.activityResult(request);
         if (request!=8 || result!=RESULT_OK || data==null || data.getData()==null || accounts==null) return;
         try (java.io.OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")) {
             org.json.JSONObject records=new org.json.JSONObject();
@@ -764,6 +748,7 @@ public final class MainActivity extends Activity {
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (focused && queue!=null) keepAwake(true);
+        if (focused && updates!=null) updates.onFocus();
     }
 
     @Override protected void onStop() {
@@ -784,6 +769,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         finishing=true;
+        if (updates!=null) updates.close();
         if (stats!=null) stats.stop();
         if (queue!=null) stop();
         dispose();
