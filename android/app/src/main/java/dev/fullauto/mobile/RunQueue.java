@@ -1,42 +1,46 @@
 package dev.fullauto.mobile;
 
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Set;
+import java.util.*;
 
 final class RunQueue {
+    static final int PARALLEL_LIMIT=3;
     private final List<String> ids;
-    private final Set<String> members = new HashSet<>();
+    private final Set<String> members=new HashSet<>();
+    private final Set<String> authorized=new HashSet<>();
+    private final Set<String> completed=new HashSet<>();
     final boolean prize;
-    private int index;
-    private boolean stopped, started;
+    private final int limit;
+    private boolean stopped;
 
-    RunQueue(List<String> selected, boolean prize) {
-        ids = new ArrayList<>(new LinkedHashSet<>(selected));
-        if (ids.isEmpty()) throw new IllegalArgumentException();
-        this.prize = prize;
+    RunQueue(List<String> selected,boolean prize,int limit) {
+        ids=Collections.unmodifiableList(new ArrayList<>(new LinkedHashSet<>(selected)));
+        if (ids.isEmpty() || limit<1 || limit>PARALLEL_LIMIT) throw new IllegalArgumentException();
+        this.prize=prize;
+        this.limit=limit;
+    }
+    RunQueue(List<String> selected,boolean prize) { this(selected,prize,1); }
+
+    List<String> active() {
+        List<String> batch=new ArrayList<>();
+        if (stopped) return batch;
+        for (String id:ids) {
+            if (completed.contains(id)) continue;
+            batch.add(id);
+            if (batch.size()==limit) break;
+        }
+        return batch;
     }
 
-    String current() { return stopped || index >= ids.size() ? null : ids.get(index); }
-
-    boolean claim(String id, String member) {
-        if (id == null || !id.equals(current()) || started || member.isEmpty()) return false;
-        started = members.add(member);
-        return started;
-    }
-
-    boolean advance(String id) {
-        if (id == null || !id.equals(current())) return false;
-        index++;
-        started = false;
+    String current() { return active().isEmpty()?null:active().get(0); }
+    boolean claim(String id,String member) {
+        if (!active().contains(id) || authorized.contains(id) || member.isEmpty() || !members.add(member)) return false;
+        authorized.add(id);
         return true;
     }
-
-    List<String> ids() { return java.util.Collections.unmodifiableList(ids); }
-    boolean finished(String id) { return ids.subList(0,index).contains(id); }
-
-    void stop() { stopped = true; }
-    String progress() { return (index+1) + " / " + ids.size(); }
+    boolean advance(String id) { return active().contains(id) && completed.add(id); }
+    List<String> ids() { return ids; }
+    boolean finished(String id) { return completed.contains(id); }
+    int completed() { return completed.size(); }
+    void stop() { stopped=true; }
+    String progress() { return Math.min(completed.size()+1,ids.size())+" / "+ids.size(); }
 }

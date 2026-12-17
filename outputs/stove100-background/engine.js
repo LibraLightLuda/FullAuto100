@@ -93,6 +93,8 @@ void (async () => {
 
   const GO = /^미션하기$/;
   const CLAIM = /^(받기|보상받기|플레이크받기|[\d,]+플레이크받기)$/;
+  const RECEIVED = /^(?:[\d,]*플레이크)?(?:받기완료|수령완료|보상받기완료|보상수령완료|지급완료|이미수령|이미받음)$/;
+  const ACHIEVED = /^(?:참여완료|미션완료|달성완료|미션달성)$/;
   const COMPLETE = /^(?:[\d,]*플레이크)?(?:받기완료|수령완료|참여완료|미션완료|지급완료|이미수령|이미받음)$/;
   const originals = { open: window.open, confirm: window.confirm, alert: window.alert, fetch: window.fetch };
   let activeAction = null, activeRefresh = null, hooksInstalled = false, responseObserver = null;
@@ -125,8 +127,9 @@ void (async () => {
     }
   };
   const confirmed = new WeakSet();
-  const done = card => !!card && ([card, ...card.querySelectorAll('button,span')].some(el => COMPLETE.test(text(el))) ||
+  const done = card => !!card && ([card, ...card.querySelectorAll('button,span')].some(el => RECEIVED.test(text(el))) ||
     !!card.querySelector('.flakeshop-mission-badge-receive_complete'));
+  const achieved = card => !!card && [card, ...card.querySelectorAll('button,span')].some(el => ACHIEVED.test(text(el)));
   const cardOf = el => {
     let card = el.closest('.stds-box');
     while (card && !card.querySelector('p,h2,h3,h4')) card = card.parentElement?.closest('.stds-box');
@@ -160,11 +163,14 @@ void (async () => {
   };
   const buttons = card => [...(card?.querySelectorAll('button,a,[role="button"]') || [])];
   const pickGo = card => buttons(card).find(el => GO.test(text(el)));
-  const pickClaim = card => buttons(card).find(el => CLAIM.test(text(el)));
+  const pickClaim = card => {
+    const candidates = buttons(card).filter(el => CLAIM.test(text(el)));
+    return candidates.find(enabled) || candidates[0];
+  };
   const missionCards = () => [...new Set([
-    ...[...document.querySelectorAll('button')].filter(el => GO.test(text(el)) || CLAIM.test(text(el)) || COMPLETE.test(text(el))),
+    ...[...document.querySelectorAll('button')].filter(el => GO.test(text(el)) || CLAIM.test(text(el)) || RECEIVED.test(text(el)) || ACHIEVED.test(text(el))),
     ...[...document.querySelectorAll('.stds-box span,.flakeshop-mission-badge-receive_complete')]
-      .filter(el => el.classList.contains('flakeshop-mission-badge-receive_complete') || (!el.childElementCount && COMPLETE.test(text(el))))
+      .filter(el => el.classList.contains('flakeshop-mission-badge-receive_complete') || (!el.childElementCount && (RECEIVED.test(text(el)) || ACHIEVED.test(text(el)))))
   ].map(cardOf))];
   const dailyMissionCards = () => {
     const leaves = [...document.querySelectorAll('h1,h2,h3,h4,p,span')].filter(el => !el.childElementCount && visible(el));
@@ -702,9 +708,9 @@ void (async () => {
       if (excluded(getCard())) { skip(getCard()); record.status = 'excluded'; return; }
       if (done(getCard())) { record.received = true; record.status = 'received'; return; }
       const prize = isPrize(getCard());
-      if (prize && !enabled(pickClaim(getCard()))) await enterPrize(record, getCard);
-      if (prepare && !enabled(pickClaim(getCard()))) await prepare(getCard);
-      if (!prize && !enabled(pickClaim(getCard())) && pickVisit && !record.missionClicked) {
+      if (prize && !achieved(getCard()) && !enabled(pickClaim(getCard()))) await enterPrize(record, getCard);
+      if (prepare && !achieved(getCard()) && !enabled(pickClaim(getCard()))) await prepare(getCard);
+      if (!prize && !achieved(getCard()) && !enabled(pickClaim(getCard())) && pickVisit && !record.missionClicked) {
         networkStage('visit');
         record.missionClicked = await clickFresh(getCard, pickVisit);
         if (!record.missionClicked && !done(getCard()) && !enabled(pickClaim(getCard()))) {
@@ -754,7 +760,7 @@ void (async () => {
     installHooks();
     await goTab('미션', /^\/ko\/?$/, 'missions', () =>
       /데일리\s*미션|설문조사\s*참여하고/.test(document.body.innerText) &&
-      dailyMissionCards().length);
+      (dailyMissionCards().length || (slotEntry()?.complete && balance() !== null)));
     state.startBalance = balance();
     const records = new Map(), visited = new Set();
     state.skippedMissions = [];
@@ -849,17 +855,23 @@ void (async () => {
   };
   // The entry button only opens the slot. Only the numbered dialog button uses a ticket.
   const slotEntry = () => {
-    const sections = [...document.querySelectorAll('section.slot-entry')].filter(visible);
+    const sections = [...document.querySelectorAll('.slot-entry')].filter(visible);
     if (sections.length !== 1) return null;
     const section = sections[0], label = text(section);
-    const daily = label.match(/(\d+)\/(\d+)데일리미션달성/);
-    const tickets = label.match(/오늘의슬롯참여권(\d+)\/(\d+)슬롯보상보기/);
+    const daily = label.match(/(\d+)\/(\d+)데일리미션달성|데일리미션(?:달성)?(\d+)\/(\d+)/);
+    const percentage = label.match(/데일리미션(?:달성)?(\d+)%|(\d+)%데일리미션(?:달성)?/);
+    const tickets = label.match(/(?:오늘의)?슬롯참여권(\d+)(?:\/(\d+))?/);
     const remaining = tickets ? Number(tickets[1]) : null;
-    const complete = !!daily && Number(daily[2]) > 0 && Number(daily[1]) === Number(daily[2]);
+    const doneCount = daily ? Number(daily[1] || daily[3]) : null;
+    const totalCount = daily ? Number(daily[2] || daily[4]) : null;
+    const percent = percentage ? Number(percentage[1] || percentage[2]) : null;
+    const complete = daily ? totalCount>0 && doneCount===totalCount : percent===100;
+    const locked = daily ? !complete : percent!==null && percent<100;
     const exhausted = remaining === 0 || /오늘의슬롯참여권완료|내일다시참여해주세요/.test(label);
     const button = dialogButton(section, '슬롯당기기');
+    const validTickets = remaining===null || (remaining>0 && (!tickets[2] || remaining<=Number(tickets[2])));
     return { complete, exhausted, remaining,
-      button: complete && remaining > 0 && remaining <= Number(tickets[2]) && !exhausted ? button : null };
+      button: !locked && validTickets && !exhausted ? button : null };
   };
   const slotPanel = () => {
     const panels = [...document.querySelectorAll('.stds-dialog-panel')].filter(panel =>
@@ -877,35 +889,45 @@ void (async () => {
   const runSlots = async () => {
     const slots = state.slots = { status: 'checking', clicks: 0, completed: 0, target: 0 };
     let entry = slotEntry();
-    if (!entry && !slotPanel()) { slots.status = 'absent'; return; }
-    // Mission receipt and the slot widget can update on separate renders.
-    const deadline = Date.now() + (entry?.complete ? 15000 : 3000);
-    while (entry && !entry.exhausted && !entry.button && Date.now() < deadline) {
+    // Mission receipt and slot entry can rerender independently.
+    const deadline = Date.now() + (entry?.complete ? 15000 : 5000);
+    while (!slotPanel() && !entry?.exhausted && !entry?.button && Date.now() < deadline) {
       check();
       dismissReceipt();
       await sleep(150);
       entry = slotEntry();
     }
     check();
-    if (!entry?.button || !state.missionsReady || balance() === null) {
-      slots.status = entry?.exhausted ? 'exhausted' : 'unavailable';
+    if ((!entry?.button && !slotPanel()) || !state.missionsReady || balance() === null) {
+      slots.status = entry?.exhausted ? 'exhausted' : entry ? 'unavailable' : 'absent';
+      if (entry?.complete && !entry.exhausted) {
+        slots.status = 'unconfirmed';
+        addFailure('오늘의 슬롯','슬롯 당기기','미션 달성 후 슬롯 참여권을 확인하지 못했습니다.');
+      }
       return;
     }
-    slots.target = Math.min(5, entry.remaining);
-    slots.remaining = entry.remaining;
     slots.status = 'running';
     try {
       if (!slotPanel()) {
         const open = await waitFor(() => {
           dismissReceipt();
           const current = slotEntry();
-          if (!current?.button || current.remaining !== slots.remaining) return false;
+          if (!current?.button) return false;
           reveal(current.button);
           return unobstructed(current.button) && current.button;
         }, '슬롯 참여권 확인');
         check();
         await click(open);
       }
+      const opening = await waitFor(() => {
+        const current = slotControl();
+        return current && current.remaining>0 && enabled(current.button) && current;
+      }, '슬롯 창 참여권 확인', 30000);
+      if (entry?.remaining!==null && entry?.remaining!==undefined && opening.remaining!==entry.remaining) {
+        throw new Error('슬롯 참여권 표시가 달라 추가로 당기지 않습니다.');
+      }
+      slots.remaining = opening.remaining;
+      slots.target = Math.min(5,opening.remaining);
       while (slots.completed < slots.target) {
         const button = await waitFor(() => {
           const current = slotControl();

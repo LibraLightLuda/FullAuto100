@@ -17,7 +17,9 @@ final class Accounts {
             if (!id.isEmpty()) order.add(id);
         }
         String interrupted = prefs.getString("active","");
-        if (order.contains(interrupted)) record(interrupted,"중단됨","앱 종료 전 마지막 결과를 확인하세요.");
+        Set<String> interruptedIds=new HashSet<>(prefs.getStringSet("activeIds",Collections.emptySet()));
+        if (order.contains(interrupted)) interruptedIds.add(interrupted);
+        for (String id:interruptedIds) if (order.contains(id)) record(id,"중단됨","앱 종료 전 마지막 결과를 확인하세요.");
         clean();
     }
     private void clean() {
@@ -78,7 +80,12 @@ final class Accounts {
         prefs.edit().putString("stats."+id,result.json()).apply();
         return true;
     }
-    void start(String id) { prefs.edit().putString("active",id).apply(); }
+    private Set<String> activeIds() { return new HashSet<>(prefs.getStringSet("activeIds",Collections.emptySet())); }
+    void start(String id) {
+        Set<String> active=activeIds();
+        active.add(id);
+        prefs.edit().putStringSet("activeIds",active).apply();
+    }
     String add(String name) {
         String id = "fa" + UUID.randomUUID().toString().replace("-","");
         order.add(id);
@@ -119,6 +126,8 @@ final class Accounts {
         JSONArray recent = new JSONArray().put(time + "    " + title + "\n" + details.trim());
         JSONArray old = logs(id);
         for (int i=0; i<Math.min(old.length(),4); i++) recent.put(old.optString(i));
-        prefs.edit().putString("log."+id,recent.toString()).remove("active").apply();
+        Set<String> active=activeIds();
+        active.remove(id);
+        prefs.edit().putString("log."+id,recent.toString()).remove("active").putStringSet("activeIds",active).apply();
     }
 }

@@ -24,7 +24,7 @@ public final class RunService extends Service {
         super.onCreate();
         try {
             getSystemService(NotificationManager.class).createNotificationChannel(
-                new NotificationChannel(CHANNEL,"순차 실행",NotificationManager.IMPORTANCE_LOW));
+                new NotificationChannel(CHANNEL,"병렬 실행",NotificationManager.IMPORTANCE_LOW));
             startForeground(NOTIFICATION,notification("계정 확인 중"));
             lock = getSystemService(PowerManager.class).newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,"FullAuto100:sequence");
@@ -50,7 +50,7 @@ public final class RunService extends Service {
         Intent stop = new Intent(this,RunService.class).setAction(STOP);
         return new Notification.Builder(this,CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle(loadingStats?"FullAuto100 계정 정보 조회 중":"FullAuto100 순차 실행 중")
+            .setContentTitle(loadingStats?"FullAuto100 계정 정보 조회 중":"FullAuto100 병렬 실행 중")
             .setContentText(progress)
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
@@ -75,7 +75,7 @@ public final class RunService extends Service {
     void account(String progress) {
         // Watchdogs limit each account to 45 seconds of setup and 20 minutes of work.
         lock.acquire(22 * 60_000L);
-        startForeground(NOTIFICATION,notification("계정 " + progress));
+        startForeground(NOTIFICATION,notification(progress));
     }
 
     void finishRun() {

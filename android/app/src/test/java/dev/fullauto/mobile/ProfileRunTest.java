@@ -57,6 +57,23 @@ public class ProfileRunTest {
         assertFalse(prefs.getAll().toString().contains("1234567"));
     }
 
+    @Test public void interruptedParallelAccountsKeepSeparateLogs() {
+        SharedPreferences prefs=RuntimeEnvironment.getApplication().getSharedPreferences("parallel-log",Context.MODE_PRIVATE);
+        Accounts records=new Accounts(prefs);
+        String a=records.add("첫 계정"), b=records.add("둘째 계정"), c=records.add("셋째 계정");
+        records.start(a);
+        records.start(b);
+        records.start(c);
+        records.record(b,"완료","서버 확인");
+        Accounts reopened=new Accounts(prefs);
+        assertTrue(reopened.logs(a).optString(0).contains("중단됨"));
+        assertTrue(reopened.logs(c).optString(0).contains("중단됨"));
+        assertTrue(reopened.logs(b).optString(0).contains("완료"));
+        assertEquals(1,reopened.logs(b).length());
+        Accounts again=new Accounts(prefs);
+        assertEquals(1,again.logs(a).length());
+        assertEquals(1,again.logs(c).length());
+    }
     @Test public void accountLoadSurvivesStoppedActivityAndAllowsScreenshots() throws Exception {
         var controller=Robolectric.buildActivity(MainActivity.class).setup();
         MainActivity a=controller.get();

@@ -43,6 +43,26 @@ public class RunQueueTest {
         assertTrue(queue.advance("d"));
         assertNull(queue.current());
     }
+    @Test public void parallelSlotsRefillOutOfOrderAndNeverDuplicateMembers() {
+        RunQueue q=new RunQueue(List.of("a","b","c","d","e","a"),false,3);
+        assertEquals(List.of("a","b","c"),q.active());
+        assertTrue(q.claim("a","101"));
+        assertTrue(q.claim("b","202"));
+        assertFalse(q.claim("c","101"));
+        assertFalse(q.claim("d","404"));
+        assertTrue(q.advance("b"));
+        assertEquals(List.of("a","c","d"),q.active());
+        assertTrue(q.claim("d","404"));
+        assertTrue(q.advance("c"));
+        assertEquals(List.of("a","d","e"),q.active());
+        assertFalse(q.claim("e","202"));
+        assertFalse(q.advance("b"));
+        assertTrue(q.advance("e"));
+        assertEquals(3,q.completed());
+        q.stop();
+        assertFalse(q.advance("a"));
+        assertTrue(q.active().isEmpty());
+    }
     @Test public void cancelRejectsLateFinish() {
         RunQueue q = new RunQueue(Arrays.asList("first","second"), true);
         q.stop();

@@ -25,7 +25,11 @@ public final class MainActivity extends Activity {
     private StatsScreen stats;
     private RunQueue queue;
     private LinearLayout root;
-    private String editing, summary="";
+    private String editing;
+    private final Map<String,AccountJob> jobs=new LinkedHashMap<>();
+    private final Map<String,TextView> stages=new LinkedHashMap<>(), summaries=new LinkedHashMap<>();
+    private FrameLayout foregroundHost;
+    private TextView batchProgress;
     private final List<String> results=new ArrayList<>();
     private boolean supported, visible, waiting, finishing, preparing;
     private RunDisplay runDisplay;
@@ -217,7 +221,7 @@ public final class MainActivity extends Activity {
             LinearLayout footer=column(16);
             footer.setBackgroundColor(WHITE);
             root.addView(newSeparator());
-            Button start=button(count>0?count+"개 계정 순차 실행":"실행할 계정 선택",count>0?TEAL:PALE,count>0?WHITE:SUB,
+            Button start=button(count>0?count+"개 계정 실행":"실행할 계정 선택",count>0?TEAL:PALE,count>0?WHITE:SUB,
                 ()->confirm(accounts.selected()));
             start.setEnabled(count>0);
             footer.addView(start);
@@ -494,7 +498,7 @@ public final class MainActivity extends Activity {
             box.addView(line);
             gap(box,8);
         }
-        box.addView(label("미션·설문 보상과 슬롯을 처리한 뒤 남은 100 플레이크 뽑기를 진행합니다. 뽑기에는 계정당 최대 3,000 플레이크가 사용됩니다.",BODY_SP,SUB,false));
+        box.addView(label("최대 3개 계정을 동시에 실행합니다. 각 계정은 미션·설문 보상과 슬롯을 처리한 뒤 남은 100 플레이크 뽑기를 진행합니다. 뽑기에는 계정당 최대 3,000 플레이크가 사용됩니다.",BODY_SP,SUB,false));
         gap(box,16);
         divider(box);
         gap(box,8);
@@ -507,10 +511,10 @@ public final class MainActivity extends Activity {
         box.addView(background);
         box.addView(label("‘잠금 실행 중’이 표시되면 화면을 끌 수 있습니다. 화면 유지 모드에서는 앱을 열어 두세요.",CAPTION_SP,SUB,false));
         ScrollView scroll=new ScrollView(this);scroll.addView(box);
-        new AlertDialog.Builder(this).setTitle("순차 실행 확인").setView(scroll)
+        new AlertDialog.Builder(this).setTitle("병렬 실행 확인").setView(scroll)
             .setNegativeButton("취소",null).setPositiveButton("실행 시작",(d,i)->{
                 results.clear();
-                queue=new RunQueue(ids,prize.isChecked());
+                queue=new RunQueue(ids,prize.isChecked(),RunQueue.PARALLEL_LIMIT);
                 keepAwake(true);
                 if (background.isChecked()) prepareBackground();
                 else next();
@@ -584,137 +588,140 @@ public final class MainActivity extends Activity {
         next();
     }
 
+    private final class AccountJob {
+        final FrameLayout panel;
+        Shop worker;
+        String summary="";
+        AccountJob(FrameLayout panel) { this.panel=panel; }
+        void close() {
+            if (worker!=null) worker.dispose();
+            if (panel.getParent() instanceof ViewGroup owner) owner.removeView(panel);
+        }
+    }
+    private void showRun(RunQueue run) {
+        root.removeAllViews();
+        foregroundHost=new FrameLayout(this);
+        LinearLayout overlay=column(0);
+        overlay.setBackgroundColor(BG);
+        LinearLayout header=row();
+        header.setPadding(dp(16),dp(12),dp(16),dp(12));
+        LinearLayout titleBox=column(0);
+        titleBox.addView(title("계정 병렬 실행",TITLE_SP));
+        batchProgress=label("",CAPTION_SP,TEAL,true);
+        titleBox.addView(batchProgress);
+        flex(header,titleBox);
+        header.addView(button("전체 중지",WHITE,RED,this::stop));
+        overlay.addView(header);
+        TextView modeLabel=label(backgroundPanel!=null?"잠금 실행 중 · 화면을 꺼도 됩니다.":"화면 유지 모드 · 앱을 열어 두세요.",CAPTION_SP,SUB,true);
+        modeLabel.setPadding(dp(16),0,dp(16),dp(8));
+        overlay.addView(modeLabel);
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout list=column(16);
+        for (String id:run.ids()) {
+            LinearLayout card=surface(12);
+            card.addView(title(accounts.name(id),SECTION_SP));
+            TextView stage=label("대기",BODY_SP,TEAL,true);
+            TextView details=label("",CAPTION_SP,SUB,false);
+            card.addView(stage);
+            card.addView(details);
+            stages.put(id,stage);
+            summaries.put(id,details);
+            list.addView(card);
+            gap(list,8);
+        }
+        scroll.addView(list);
+        flex(overlay,scroll);
+        foregroundHost.addView(overlay,new FrameLayout.LayoutParams(-1,-1));
+        flex(root,foregroundHost);
+        updateProgress(run);
+    }
+    private void updateProgress(RunQueue run) {
+        if (batchProgress!=null) batchProgress.setText(String.format(Locale.KOREA,"진행 %d개 · 종료 %d / %d",jobs.size(),run.completed(),run.ids().size()));
+    }
+
     private void next() {
         RunQueue run=queue;
-        if (run==null || preparing || shop!=null) return;
-        String id=run.current();
-        if (id==null) {finishQueue("순차 실행 결과");return;}
-        if (!visible && backgroundPanel==null) { waiting=true; return; }
+        if (run==null || preparing) return;
+        if (run.active().isEmpty()) {finishQueue("병렬 실행 결과");return;}
+        if (!visible && backgroundPanel==null) {waiting=true;return;}
         waiting=false;
-        if (service!=null) {
-            try { service.account(run.progress()); }
-            catch (RuntimeException unavailable) { fallback(); return; }
-        }
-        accounts.start(id);
-        summary="";
-        root.removeAllViews();
-        LinearLayout header=column(16);
-        LinearLayout top=row();
-        LinearLayout heading=column(0);
-        heading.setPadding(0,0,dp(8),0);
-        heading.addView(label("순차 실행 · "+run.progress(),CAPTION_SP,SUB,true));
-        heading.addView(title(accounts.name(id),TITLE_SP));
-        flex(top,heading);
-        top.addView(button("전체 중지",WHITE,RED,this::stop));
-        header.addView(top);
-        gap(header,12);
-
-        LinearLayout report=surface(12);
-        TextView stage=label("플레이크샵 연결 중",SECTION_SP,INK,true);
-        TextView stats=label("미션 화면을 기다리고 있습니다.",BODY_SP,SUB,false);
-        boolean virtual=backgroundPanel!=null;
-        TextView mode=label(virtual?"잠금 실행 준비 중":"화면 유지 모드 · 앱을 열어 두세요.",CAPTION_SP,TEAL,true);
-        report.addView(stage);
-        gap(report,4);
-        report.addView(stats);
-        gap(report,8);
-        divider(report);
-        gap(report,8);
-        report.addView(mode);
-        header.addView(report);
-        root.addView(header);
-
-        FrameLayout panel;
-        if (virtual) {
-            panel=backgroundPanel;
-            LinearLayout status=column(16);
-            status.addView(title("계정 처리 순서",SECTION_SP));
-            gap(status,8);
-            LinearLayout list=surface(0);
-            for (int index=0; index<run.ids().size(); index++) {
-                if (index>0) divider(list);
-                String selected=run.ids().get(index);
-                boolean current=selected.equals(id);
-                LinearLayout entry=row();
-                entry.setPadding(dp(12),dp(12),dp(12),dp(12));
-                if (current) entry.setBackground(fill(PALE,12));
-                entry.addView(position(index+1));
-                entry.addView(new Space(this),dp(8),1);
-                LinearLayout copy=column(0);
-                copy.addView(label(accounts.name(selected),SECTION_SP,INK,current));
-                String state=current?"진행 중":run.finished(selected)?"처리 종료":"대기";
-                copy.addView(label(state,CAPTION_SP,current?TEAL:SUB,current));
-                flex(entry,copy);
-                list.addView(entry);
+        if (foregroundHost==null) showRun(run);
+        for (String id:run.active()) {
+            if (jobs.containsKey(id)) continue;
+            if (service!=null) {
+                try { service.account(run.completed()+" / "+run.ids().size()+" 처리 종료"); }
+                catch (RuntimeException unavailable) { stop();return; }
             }
-            status.addView(list);
-            ScrollView scroll=new ScrollView(this);
-            scroll.addView(status);
-            flex(root,scroll);
-        } else {
-            panel=new FrameLayout(this);
-            divider(root);
-            flex(root,panel);
+            openAccount(run,id);
         }
+        if (run==queue) updateProgress(run);
+    }
+    private void openAccount(RunQueue run,String id) {
+        boolean virtual=backgroundPanel!=null;
+        FrameLayout host=virtual?backgroundPanel:foregroundHost;
+        FrameLayout panel=new FrameLayout(host.getContext());
+        // Each WebView has a full viewport. The status overlay stays in front in foreground mode.
+        host.addView(panel,virtual?host.getChildCount():0,new FrameLayout.LayoutParams(-1,-1));
+        AccountJob job=new AccountJob(panel);
+        jobs.put(id,job);
+        accounts.start(id);
+        stages.get(id).setText("플레이크샵 연결 중");
         Shop.Listener listener=new Shop.Listener() {
+            private boolean current() { return run==queue && jobs.get(id)==job; }
             public String authorize(String member) {
-                if (run!=queue || !id.equals(run.current())) return "실행이 종료되었습니다.";
+                if (!current()) return "실행이 종료되었습니다.";
                 String reason=accounts.bind(id,member,false);
-                if (!reason.isEmpty()) {
-                    accounts.ready(id,false);
-                    return reason;
-                }
-                if (!run.claim(id,member)) return "이번 실행에서 이미 처리한 계정입니다.";
-                if (virtual) mode.setText("잠금 실행 중 · 전원 버튼으로 화면을 끌 수 있습니다.");
-                return "";
+                if (!reason.isEmpty()) { accounts.ready(id,false);return reason; }
+                return run.claim(id,member)?"":"이번 실행에서 이미 처리한 계정입니다.";
             }
             public void show(String text,String progress) {
-                stage.setText(text);
-                if (!progress.isEmpty()) {summary=progress;stats.setText(progress);}
+                if (!current()) return;
+                stages.get(id).setText(text);
+                if (!progress.isEmpty()) {
+                    job.summary=progress;
+                    summaries.get(id).setText(progress);
+                }
             }
             public void result(String status,String details) {
-                if (run!=queue || !id.equals(run.current())) return;
-                if (status.equals("hidden") && virtual) {
-                    // This callback is emitted only before authorizing or dispatching any action.
-                    dispose();
-                    fallback();
-                    return;
-                }
-                if (!run.advance(id)) return;
+                if (!current() || !run.advance(id)) return;
                 String title=switch(status) {
                     case "complete" -> "완료";
                     case "partial" -> "일부 미완료";
                     case "stopped" -> "중지";
                     default -> "확인 필요";
                 };
-                accounts.record(id,title,summary+"\n"+details);
-                results.add(accounts.name(id)+"    "+title+"\n"+(summary.isEmpty()?details:summary));
-                dispose();
+                finishAccount(id,job,title,details);
+                updateProgress(run);
                 root.post(()->{if (run==queue) next();});
             }
         };
-        try { shop=new Shop(panel,id,true,run.prize,listener); }
-        catch(IOException|RuntimeException e) {
-            panel.removeAllViews();
-            if (virtual) fallback();
-            else listener.result("error","이 계정의 웹 프로필을 열지 못했습니다.");
-        }
+        try { job.worker=new Shop(panel,id,true,run.prize,listener); }
+        catch (IOException|RuntimeException e) { listener.result("error","이 계정의 웹 프로필을 열지 못했습니다."); }
     }
-
+    private void finishAccount(String id,AccountJob job,String title,String details) {
+        jobs.remove(id);
+        accounts.record(id,title,job.summary+"\n"+details);
+        results.add(accounts.name(id)+"    "+title+"\n"+(job.summary.isEmpty()?details:job.summary));
+        if (stages.containsKey(id)) stages.get(id).setText(title);
+        if (summaries.containsKey(id) && job.summary.isEmpty()) summaries.get(id).setText(details);
+        job.close();
+    }
     private void stop() {
         if (queue==null) return;
-        String id=queue.current();
-        if (id!=null && shop!=null) {
-            accounts.record(id,"중지",summary+"\n이미 요청한 작업은 반영될 수 있습니다.");
-            results.add(accounts.name(id)+"    중지\n"+summary);
-        }
         queue.stop();
+        for (String id:new ArrayList<>(jobs.keySet())) {
+            finishAccount(id,jobs.get(id),"중지","이미 요청한 작업은 반영될 수 있습니다.");
+        }
         finishQueue("전체 실행 중지");
     }
     private void finishQueue(String title) {
         queue=null;
         dispose();
         closeBackground();
+        foregroundHost=null;
+        stages.clear();
+        summaries.clear();
+        batchProgress=null;
         waiting=false;
         keepAwake(false);
         if (finishing || isFinishing() || isDestroyed()) return;
@@ -753,15 +760,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         visible=false;
-        if (queue!=null && backgroundPanel==null && !preparing && shop!=null) {
-            String id=queue.current();
-            if (id!=null) {
-                String reason="앱이 비활성화되어 중단했습니다. 실행 결과를 확인하세요.";
-                accounts.record(id,"중단됨",summary+"\n"+reason);
-                results.add(accounts.name(id)+"    중단됨\n"+reason);
-                queue.advance(id);
+        if (queue!=null && backgroundPanel==null && !preparing) {
+            for (String id:new ArrayList<>(jobs.keySet())) {
+                if (queue.advance(id)) finishAccount(id,jobs.get(id),"중단됨","앱이 비활성화되어 중단했습니다. 마지막 결과를 확인하세요.");
             }
-            dispose();
             waiting=true;
         }
         super.onStop();

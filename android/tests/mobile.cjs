@@ -31,7 +31,10 @@ async function checkAccounts(browser) {
     for (const member of members) {
       const ctx = await browser.newContext({viewport:{width:390,height:560},isMobile:true});
       profiles.push(ctx);
-      await ctx.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
+      await ctx.route('**/*',route=>{
+        const api=route.request().url().startsWith('https://api.onstove.com/');
+        return route.fulfill({contentType:api?'application/json':'text/html',headers:{'access-control-allow-origin':'*'},body:api?'{}':'<body></body>'});
+      });
       const page = await ctx.newPage();
       await page.goto('https://reward.onstove.com/ko');
       await page.evaluate(id=>{
@@ -41,14 +44,15 @@ async function checkAccounts(browser) {
       await page.close();
     }
     const started = new Set();
-    const draws = [];
+    const running = [];
+    // All distinct account sessions launch before awaiting any completion.
     for (const [index,ctx] of profiles.entries()) {
       const page = await ctx.newPage();
       await page.goto('https://reward.onstove.com/ko');
-      const [member, cookie] = await page.evaluate(()=>[localStorage.getItem('mockUser'),document.cookie]);
+      const [member,cookie] = await page.evaluate(()=>[localStorage.getItem('mockUser'),document.cookie]);
       assert.equal(member,members[index]);
       assert.equal(cookie,'mockUser='+member);
-      await page.evaluate('('+fixture+')({done:true,draws:29})');
+      await page.evaluate('('+fixture+')({done:true,draws:29,slots:2,slotPercent:true,unclaimed:true})');
       await mockMember(page,member);
       assert.equal(await page.evaluate(probe),'ready.'+member);
       assert.equal(await page.evaluate(buildCode('999')),false);
@@ -58,17 +62,32 @@ async function checkAccounts(browser) {
         continue;
       }
       started.add(member);
-      assert.equal(await page.evaluate(buildCode(member)),true);
-      await page.waitForFunction(()=>window.stove100 && !window.stove100.running,null,{timeout:15000});
-      const snapshot = await page.evaluate(()=>window.__stove100Background.snapshot(0));
-      assert.equal(snapshot.status,'complete');
-      const actions = await page.evaluate(()=>window.audit.filter(event=>event.name==='draw').length);
-      assert.equal(actions,1);
-      draws.push(member);
-      await page.close();
+      running.push({page,member,ctx});
     }
+    await Promise.all(running.map(async ({page,member})=>assert.equal(await page.evaluate(buildCode(member)),true)));
+    const draws=await Promise.all(running.map(async ({page,member,ctx})=>{
+      let ack=0, snapshot;
+      const deadline=Date.now()+45000;
+      do {
+        await page.waitForTimeout(150);
+        snapshot=await page.evaluate('window.__stove100Background.snapshot('+ack+')');
+        if (snapshot.request>ack) {
+          for (const child of ctx.pages()) if(child!==page) await child.close();
+          ack=snapshot.request;
+        }
+      } while (snapshot.status==='running' && Date.now()<deadline);
+      assert.equal(snapshot.status,'complete',JSON.stringify(snapshot));
+      const actions=await page.evaluate(()=>window.audit.map(event=>event.name));
+      assert.equal(actions.filter(x=>x==='draw').length,1);
+      assert.equal(actions.filter(x=>x==='a:claim').length,1);
+      assert.equal(actions.filter(x=>x==='a:visit').length,0);
+      assert.equal(actions.filter(x=>x==='slot:pull').length,2);
+      assert(actions.indexOf('a:claim:response')<actions.indexOf('slot:open'));
+      await page.close();
+      return member;
+    }));
     assert.deepEqual(draws,['101','202','303']);
-    console.log('PASS: four isolated browser sessions, three distinct member runs',draws);
+    console.log('PASS: four isolated browser sessions, three parallel distinct member runs',draws);
   } finally {
     for (const ctx of profiles) await ctx.close();
   }
@@ -119,6 +138,23 @@ async function checkAccounts(browser) {
    }
    await ctx.close();
   }
+  const completedPage=await browser.newPage({viewport:{width:390,height:560},isMobile:true});
+  await completedPage.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
+  await completedPage.goto('https://reward.onstove.com/ko');
+  await completedPage.evaluate('('+fixture+')({done:true,draws:30,slots:2,slotPercent:true})');
+  await completedPage.evaluate(()=>document.getElementById('mission-widget-1').remove());
+  await mockMember(completedPage,'1001');
+  assert.equal(await completedPage.evaluate(code),true);
+  await completedPage.waitForFunction(()=>!window.stove100.running,null,{timeout:30000});
+  const completed=await completedPage.evaluate(()=>({
+    status:stove100.status, slots:stove100.slots, audit:window.audit.map(e=>e.name)
+  }));
+  assert.equal(completed.status,'complete',JSON.stringify(completed));
+  assert.equal(completed.slots.completed,2);
+  assert.equal(completed.audit.filter(e=>e==='slot:pull').length,2);
+  await completedPage.close();
+  console.log('PASS: 100% reached, daily cards hidden, both slot tickets consumed');
+
   const prizeSource=read('../../outputs/stove100-prize.test.cjs');
   const prizeFixture=prizeSource.slice(prizeSource.indexOf('function fixture('),prizeSource.indexOf('(async()=>{'));
   for(const enabled of [false,true]){

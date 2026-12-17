@@ -64,7 +64,7 @@ public class DashboardLayoutTest {
             management.dismiss();
             assertEquals(1,heroHeading.getLineCount());
             renderPreview(root,320,640,System.getenv("FULLAUTO_LAYOUT_PREVIEW"));
-            Button start=(Button)withText(root,"1개 계정 순차 실행");
+            Button start=(Button)withText(root,"1개 계정 실행");
             assertTrue(start.isEnabled());
             assertTrue(start.getHeight()>=48);
             assertTrue(start.getParent() instanceof View && ((View)start.getParent()).getBottom()<=640);

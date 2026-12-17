@@ -8,6 +8,7 @@ function fixture(options) {
   function frame() { window.fixtureFrames++; requestAnimationFrame(frame); } requestAnimationFrame(frame);
   let draws = options.draws ?? 28;
   const states = Object.fromEntries(['a','b','post','banner1','banner2','survey','miniReady'].map(id=>[id,options.done?'done':'go']));
+  if (options.unclaimed) states.a='claim';
   const selected = new Set(options.selected ? [1] : []);
   const note = name => window.audit.push({ name, at: performance.now(), focus: document.hasFocus(), visibility: document.visibilityState });
   document.body.innerHTML = '<nav><button id="missions">미션</button><button id="draws">캡슐 뽑기</button></nav><span class="whitespace-nowrap block overflow-ellipsis">9,999</span><main></main>';
@@ -24,7 +25,7 @@ function fixture(options) {
     history.replaceState(null, '', '/ko');
     const card = (id, label) => '<div class="stds-box" data-id="' + id + '"><p class="text-xl">' + label + '</p>' +
       (states[id] === 'done' && options.done ? '<span class="flakeshop-mission-badge-receive_complete">수령 완료</span>' :
-        '<button>' + ({go:'미션하기', claim:'받기',done:'받기 완료'}[states[id]]) + '</button>') + '</div>';
+        (options.unclaimed && id==='a' && states[id]==='claim'?'<span>미션 완료</span>':'') + '<button>' + ({go:'미션하기', claim:'받기',done:'받기 완료'}[states[id]]) + '</button>') + '</div>';
     main.innerHTML = '<section id="mission-widget-1"><h2>데일리 미션</h2><span>0 / 3 데일리 미션 달성</span>' + card('a', '첫번째 방문') + card('b','두번째 방문') + '<div class="stds-box"><p class="text-xl">경품 응모하기</p><button id="prize">미션하기</button></div></section>' +
       '<section><h2>인기 게시글 보고 플레이크 받기!</h2><div id="content-mission-swiper-1"><div class="stds-box" data-id="post"><p class="text-xl">게시글</p><a href="https://popup.test/post" target="_blank" rel="noopener noreferrer">게시글 보기</a><button ' + (states.post==='done'?'disabled':'') + '>' + (states.post==='done'?'받기 완료':states.post==='claim'?'받기':'준비 중') + '</button></div></div></section>';
     if (options.lower) {
@@ -113,8 +114,8 @@ function fixture(options) {
     section.className = 'slot-entry';
     main.before(section);
     const render = () => {
-      section.innerHTML = '<div>플레이크 슬롯</div><span>' + (options.locked ? 2 : 3) + '/3 데일리 미션 달성</span>' +
-        '<div>오늘의 슬롯 참여권<span>' + (remaining ? '<strong>' + remaining + '</strong>/' + Math.max(5,options.slots) : '완료') +
+      section.innerHTML = '<div>플레이크 슬롯</div><span>' + (options.slotPercent?'데일리 미션 달성 100%':(options.locked?2:3)+'/3 데일리 미션 달성') + '</span>' +
+        '<div>오늘의 슬롯 참여권<span>' + (remaining ? (options.slotPercent?'': '<strong>' + remaining + '</strong>/' + Math.max(5,options.slots)) : '완료') +
         '</span><button>슬롯 보상 보기</button></div><button id="openSlot">' + (remaining ? '슬롯 당기기' : '내일 다시 참여해주세요!') + '</button>';
       section.querySelector('button').onclick = () => note('FORBIDDEN:reward-list');
       section.querySelector('#openSlot').onclick = () => {
