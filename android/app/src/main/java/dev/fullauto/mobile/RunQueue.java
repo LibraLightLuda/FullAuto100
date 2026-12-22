@@ -8,17 +8,19 @@ final class RunQueue {
     private final Set<String> members=new HashSet<>();
     private final Set<String> authorized=new HashSet<>();
     private final Set<String> completed=new HashSet<>();
-    final boolean prize;
+    private final Set<String> prizeAccounts;
     private final int limit;
     private boolean stopped;
 
-    RunQueue(List<String> selected,boolean prize,int limit) {
+    RunQueue(List<String> selected,Set<String> prizeAccounts,int limit) {
         ids=Collections.unmodifiableList(new ArrayList<>(new LinkedHashSet<>(selected)));
         if (ids.isEmpty() || limit<1 || limit>PARALLEL_LIMIT) throw new IllegalArgumentException();
-        this.prize=prize;
+        this.prizeAccounts=new HashSet<>(prizeAccounts);
+        this.prizeAccounts.retainAll(ids);
         this.limit=limit;
     }
-    RunQueue(List<String> selected,boolean prize) { this(selected,prize,1); }
+    RunQueue(List<String> selected,Set<String> prizeAccounts) { this(selected,prizeAccounts,1); }
+    boolean prize(String id) { return prizeAccounts.contains(id); }
 
     List<String> active() {
         List<String> batch=new ArrayList<>();

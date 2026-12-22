@@ -487,24 +487,33 @@ public final class MainActivity extends Activity {
 
     private void confirm(List<String> ids) {
         if (ids.isEmpty() || queue!=null) return;
-        List<String> names=new ArrayList<>();
-        for (String id:ids) names.add(accounts.name(id));
+        Set<String> prizeAccounts=new HashSet<>();
         LinearLayout box=column(20);
-        for (int index=0; index<names.size(); index++) {
+        for (int index=0; index<ids.size(); index++) {
+            String id=ids.get(index);
             LinearLayout line=row();
             line.addView(position(index+1));
             line.addView(new Space(this),dp(8),1);
-            flex(line,label(names.get(index),BODY_SP,INK,true));
+            LinearLayout account=column(0);
+            account.addView(label(accounts.name(id),BODY_SP,INK,true));
+            CheckBox prize=choice("STOVE 포인트 경품 응모");
+            prize.setChecked(false);
+            prize.setContentDescription(accounts.name(id)+" STOVE 포인트 경품 응모");
+            prize.setOnCheckedChangeListener((view,checked)->{
+                if (checked) prizeAccounts.add(id);
+                else prizeAccounts.remove(id);
+            });
+            account.addView(prize);
+            flex(line,account);
             box.addView(line);
-            gap(box,8);
+            if (index+1<ids.size()) divider(box);
         }
+        gap(box,8);
+        box.addView(label("체크한 계정만 경품 응모를 진행합니다. 계정당 최대 1회이며 사이트에 표시된 비용이 추가됩니다.",CAPTION_SP,SUB,false));
+        gap(box,16);
         box.addView(label("최대 3개 계정을 동시에 실행합니다. 각 계정은 미션·설문 보상과 슬롯을 처리한 뒤 남은 100 플레이크 뽑기를 진행합니다. 뽑기에는 계정당 최대 3,000 플레이크가 사용됩니다.",BODY_SP,SUB,false));
         gap(box,16);
         divider(box);
-        gap(box,8);
-        CheckBox prize=choice("STOVE 포인트 경품 응모");
-        box.addView(prize);
-        box.addView(label("계정당 1회 응모하며, 사이트에 표시된 비용이 추가됩니다.",CAPTION_SP,SUB,false));
         gap(box,8);
         CheckBox background=choice("화면 잠금 중에도 실행");
         background.setChecked(true);
@@ -514,7 +523,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("병렬 실행 확인").setView(scroll)
             .setNegativeButton("취소",null).setPositiveButton("실행 시작",(d,i)->{
                 results.clear();
-                queue=new RunQueue(ids,prize.isChecked(),RunQueue.PARALLEL_LIMIT);
+                queue=new RunQueue(ids,prizeAccounts,RunQueue.PARALLEL_LIMIT);
                 keepAwake(true);
                 if (background.isChecked()) prepareBackground();
                 else next();
@@ -695,7 +704,7 @@ public final class MainActivity extends Activity {
                 root.post(()->{if (run==queue) next();});
             }
         };
-        try { job.worker=new Shop(panel,id,true,run.prize,listener); }
+        try { job.worker=new Shop(panel,id,true,run.prize(id),listener); }
         catch (IOException|RuntimeException e) { listener.result("error","이 계정의 웹 프로필을 열지 못했습니다."); }
     }
     private void finishAccount(String id,AccountJob job,String title,String details) {

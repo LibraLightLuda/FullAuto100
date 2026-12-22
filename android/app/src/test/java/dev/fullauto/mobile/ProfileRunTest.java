@@ -42,7 +42,7 @@ public class ProfileRunTest {
         records=new Accounts(prefs);
         assertFalse(records.bind(a,second,false).isEmpty());
         assertFalse(records.bind(a,MemberKey.digest("3234567"),false).isEmpty());
-        RunQueue q=new RunQueue(records.selected(),true);
+        RunQueue q=new RunQueue(records.selected(),java.util.Set.of(a));
         int accepted=0;
         for (String n:List.of("1234567","2234567","1234567","4234567")) {
             String id=q.current();
@@ -125,7 +125,7 @@ public class ProfileRunTest {
         field.set(activity,panel);
         var current=MainActivity.class.getDeclaredField("queue");
         current.setAccessible(true);
-        RunQueue run=new RunQueue(List.of("first","second"),false);
+        RunQueue run=new RunQueue(List.of("first","second"),java.util.Set.of());
         assertTrue(run.claim("first","member"));
         current.set(activity,run);
         try {

@@ -98,6 +98,54 @@ public class DashboardLayoutTest {
         }
     }
 
+    @Test public void eachRunStartsWithIndependentUncheckedPrizeOptions() throws Exception {
+        var controller=Robolectric.buildActivity(MainActivity.class).setup();
+        MainActivity activity=controller.get();
+        try {
+            Accounts accounts=new Accounts(activity.getSharedPreferences("prize-layout-test",Context.MODE_PRIVATE));
+            String a=accounts.add("첫 번째 계정"), b=accounts.add("두 번째 계정");
+            accounts.ready(a,true);
+            accounts.ready(b,true);
+            field("supported").set(activity,true);
+            field("accounts").set(activity,accounts);
+            var confirm=MainActivity.class.getDeclaredMethod("confirm",List.class);
+            confirm.setAccessible(true);
+
+            confirm.invoke(activity,List.of(a,b));
+            AlertDialog first=ShadowAlertDialog.getLatestAlertDialog();
+            List<CheckBox> choices=new ArrayList<>();
+            collectChecks(first.getWindow().getDecorView(),choices);
+            assertEquals(3,choices.size());
+            assertEquals("첫 번째 계정 STOVE 포인트 경품 응모",choices.get(0).getContentDescription());
+            assertEquals("두 번째 계정 STOVE 포인트 경품 응모",choices.get(1).getContentDescription());
+            assertFalse(choices.get(0).isChecked());
+            assertFalse(choices.get(1).isChecked());
+            choices.get(0).performClick();
+            assertTrue(choices.get(0).isChecked());
+            assertFalse(choices.get(1).isChecked());
+            first.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+
+            confirm.invoke(activity,List.of(a,b));
+            AlertDialog second=ShadowAlertDialog.getLatestAlertDialog();
+            choices.clear();
+            collectChecks(second.getWindow().getDecorView(),choices);
+            assertFalse(choices.get(0).isChecked());
+            assertFalse(choices.get(1).isChecked());
+            choices.get(1).performClick();
+            choices.get(2).setChecked(false);
+            field("visible").set(activity,false);
+            second.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            RunQueue run=(RunQueue)field("queue").get(activity);
+            assertNotNull(run);
+            assertFalse(run.prize(a));
+            assertTrue(run.prize(b));
+        } finally {
+            field("queue").set(activity,null);
+            controller.pause().stop().destroy();
+        }
+    }
+
     private static void renderPreview(View root,int width,int height,String preview) throws Exception {
         if (preview==null) return;
         Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
