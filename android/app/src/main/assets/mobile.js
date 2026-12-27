@@ -12,7 +12,7 @@
     }
   };
   window.__stove100Background = {
-    options: {enterStovePoints: enterStovePoints === true},
+    options: {enterStovePoints: enterStovePoints === true, actionJitter: true},
     async click(element) {
       if (location.origin !== 'https://reward.onstove.com' || !/^\/ko(?:\/event|\/)?$/.test(location.pathname)
           || identity() !== expected || document.hidden || !element?.isConnected || element.disabled ||
@@ -40,7 +40,7 @@
         s.netChange != null && '플레이크 증감  ' + s.netChange.toLocaleString(),
         ...s.failures.map(f => f.미션 + ' · ' + f.사유)
       ].filter(Boolean).join('\n').slice(0,1200);
-      return {request,summary,details,status: finished ? s.status : 'running',
+      return {request,summary,details,balance: s.currentBalance, status: finished ? s.status : 'running',
         stage: missions.find(m=>m.status==='running')?.label?.slice(0,55) ||
           ({missions:'미션 확인',slots:'오늘의 슬롯',draws:'캡슐 뽑기'})[s.step] || '준비 중'};
     }

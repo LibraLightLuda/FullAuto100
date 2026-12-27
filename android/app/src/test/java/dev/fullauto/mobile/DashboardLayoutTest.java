@@ -98,7 +98,7 @@ public class DashboardLayoutTest {
         }
     }
 
-    @Test public void eachRunStartsWithIndependentUncheckedPrizeOptions() throws Exception {
+    @Test public void prizeChoicesPersistOnSaveOrRunAndCancelDiscardsChanges() throws Exception {
         var controller=Robolectric.buildActivity(MainActivity.class).setup();
         MainActivity activity=controller.get();
         try {
@@ -132,14 +132,42 @@ public class DashboardLayoutTest {
             assertFalse(choices.get(0).isChecked());
             assertFalse(choices.get(1).isChecked());
             choices.get(1).performClick();
+            second.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertNull(field("queue").get(activity));
+            assertEquals(java.util.Set.of(b),accounts.prizeAccounts(List.of(a,b)));
+
+            var schedule=MainActivity.class.getDeclaredMethod("scheduleSettings");
+            schedule.setAccessible(true);
+            schedule.invoke(activity);
+            AlertDialog reservation=ShadowAlertDialog.getLatestAlertDialog();
+            choices.clear();
+            collectChecks(reservation.getWindow().getDecorView(),choices);
+            assertEquals(3,choices.size());
+            assertFalse(choices.get(1).isChecked());
+            assertTrue(choices.get(2).isChecked());
+            choices.get(1).performClick();
+            reservation.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertTrue(DailyRun.scheduledQueue(accounts).prize(a));
+            assertTrue(DailyRun.scheduledQueue(accounts).prize(b));
+
+            confirm.invoke(activity,List.of(a,b));
+            AlertDialog third=ShadowAlertDialog.getLatestAlertDialog();
+            choices.clear();
+            collectChecks(third.getWindow().getDecorView(),choices);
+            assertTrue(choices.get(0).isChecked());
+            assertTrue(choices.get(1).isChecked());
+            choices.get(0).performClick();
             choices.get(2).setChecked(false);
             field("visible").set(activity,false);
-            second.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            third.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             RunQueue run=(RunQueue)field("queue").get(activity);
             assertNotNull(run);
             assertFalse(run.prize(a));
             assertTrue(run.prize(b));
+            assertEquals(java.util.Set.of(b),accounts.prizeAccounts(List.of(a,b)));
         } finally {
             field("queue").set(activity,null);
             controller.pause().stop().destroy();

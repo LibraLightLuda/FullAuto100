@@ -4,7 +4,7 @@ import android.app.*;
 import android.content.Intent;
 import android.os.*;
 
-public final class RunService extends Service {
+public class RunService extends Service {
     private static final String CHANNEL = "active-run";
     private static final String STOP = "dev.fullauto.mobile.STOP";
     private static final int NOTIFICATION = 101;
@@ -47,10 +47,10 @@ public final class RunService extends Service {
     private Notification notification(String progress) {
         int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
         PendingIntent open = PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),flags);
-        Intent stop = new Intent(this,RunService.class).setAction(STOP);
+        Intent stop = new Intent(this,getClass()).setAction(STOP);
         return new Notification.Builder(this,CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle(loadingStats?"FullAuto100 계정 정보 조회 중":"FullAuto100 병렬 실행 중")
+            .setContentTitle(loadingStats?"FullAuto100 계정 정보 조회 중":runTitle())
             .setContentText(progress)
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
@@ -59,6 +59,8 @@ public final class RunService extends Service {
                 PendingIntent.getService(this,1,stop,flags)).build())
             .build();
     }
+
+    String runTitle() { return "FullAuto100 병렬 실행 중"; }
 
     boolean attach(Runnable onStop) {
         if (!available || cancelled) return false;

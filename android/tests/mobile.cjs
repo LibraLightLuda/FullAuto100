@@ -6,7 +6,9 @@ const read = name => fs.readFileSync(path.resolve(__dirname,name),'utf8');
 const engine = read('../../outputs/stove-100.js');
 const bridge = read('../app/src/main/assets/mobile.js');
 const identity = read('../app/src/main/assets/identity.js');
-const probe = '(' + read('../app/src/main/assets/probe.js') + ')(' + identity + ')';
+const probeSource = read('../app/src/main/assets/probe.js');
+const probe = '(' + probeSource + ')(' + identity + ')';
+const detailedProbe = '(' + probeSource + ')(' + identity + ',true)';
 const mockMember = async (page, memberNo) => page.evaluate(memberNo => {
   let root = document.getElementById('__nuxt');
   if (!root) {
@@ -96,7 +98,7 @@ async function checkAccounts(browser) {
 (async()=>{
  const browser=await chromium.launch({headless:true});
  try {
-  for(const opts of [{draws:29,slots:2,lower:true,milestones:true},{draws:30,done:true},{draws:29,done:true,stop:true}]) {
+ for(const opts of [{draws:27,slots:2,lower:true,milestones:true,balanceChange:true},{draws:30,done:true},{draws:29,done:true,stop:true}]) {
    const ctx=await browser.newContext({viewport:{width:390,height:560},isMobile:true,hasTouch:true});
    await ctx.route('**/*',route=>{
     const api=route.request().url().startsWith('https://api.onstove.com/');
@@ -109,9 +111,26 @@ async function checkAccounts(browser) {
    assert.equal(await page.evaluate(probe),'unknown');
    await mockMember(page,1001);
    assert.equal(await page.evaluate(probe),'ready.1001');
+   assert.deepEqual(await page.evaluate(detailedProbe),{member:'1001',balance:9999});
+   await page.evaluate(()=>document.body.insertAdjacentHTML('beforeend',
+      '<span class="whitespace-nowrap block overflow-ellipsis" id="other-balance">1</span>'));
+   assert.deepEqual(await page.evaluate(detailedProbe),{member:'1001',balance:9999});
+   await page.evaluate(()=>document.getElementById('other-balance').remove());
+   await page.evaluate(()=>document.querySelector('nav + span').textContent='0');
+   assert.deepEqual(await page.evaluate(detailedProbe),{member:'1001',balance:0});
+   await page.evaluate(()=>document.querySelector('nav + span').textContent='9,999');
    await page.evaluate(()=>document.body.insertAdjacentHTML('afterbegin','<button id="auth">로그인</button>'));
    assert.equal(await page.evaluate(probe),'login');
    await page.evaluate(()=>document.getElementById('auth').remove());
+   if(opts.balanceChange) await page.evaluate(()=>{
+     const samples = [0,0.9999];
+     let draws=0;
+     document.addEventListener('click',event=>{
+       if(event.target.id!=='draw100') return;
+       const sample=samples[draws++] ?? 0.5;
+       Math.random=()=>sample;
+     },true);
+   });
    assert.equal(await page.evaluate(code),true);
    assert.equal(await page.evaluate(code),false);
    if(opts.stop) await page.evaluate(()=>stove100.stop());
@@ -128,13 +147,17 @@ async function checkAccounts(browser) {
    const events=await page.evaluate(()=>window.audit.map(x=>x.name));
    console.log(state,events);
    assert.equal(state.status,opts.stop?'stopped':'complete');
-   assert.equal(events.filter(x=>x==='draw').length,opts.done?0:1);
+   assert.equal(events.filter(x=>x==='draw').length,opts.done?0:30-opts.draws);
    assert(!events.some(x=>x.startsWith('FORBIDDEN')||x==='BLOCKED'));
    if(!opts.done){
     assert.equal(events.filter(x=>x==='slot:pull').length,2);
     assert(events.indexOf('a:claim:response')>=0 && events.indexOf('a:claim:response')<events.indexOf('b:visit'));
     assert(events.includes('banner2:visit') && events.includes('survey:visit'));
     assert.match(state.details,/누적 보상  2\/2/);
+    assert.equal(state.balance,9699);
+    const draws=await page.evaluate(()=>window.audit.filter(x=>x.name==='draw').map(x=>x.at));
+    assert(draws[1]-draws[0]>=3390);
+    assert(draws[2]-draws[1]>=4590);
    }
    await ctx.close();
   }

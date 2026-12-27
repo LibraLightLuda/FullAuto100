@@ -24,6 +24,8 @@ void (async () => {
   state.executionMode = background ? 'extension' : 'snippet';
   const click = async element => background ? background.click(element) : element.click();
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const actionJitter = background?.options?.actionJitter === true;
+  const actionDelay = ms => actionJitter ? Math.round(ms * (0.85 + Math.random() * 0.30)) : ms;
   const addFailure = (label, stage, reason, response) => {
     if (state.failures.some(failure => failure.미션 === label && failure.사유 === reason)) return;
     state.failures.push({ 미션: label, 단계: stage, 사유: reason,
@@ -49,9 +51,11 @@ void (async () => {
   };
   const balance = () => {
     const el = [...document.querySelectorAll('span.whitespace-nowrap.block.overflow-ellipsis')]
-      .find(el => visible(el) && /^[\d,]+$/.test(text(el)));
-    return el ? Number(text(el).replace(/,/g, '')) : null;
+      .find(el => visible(el) && /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(text(el)));
+    const amount = el ? Number(text(el).replace(/,/g, '')) : null;
+    return Number.isSafeInteger(amount) ? amount : null;
   };
+  if (actionJitter) Object.defineProperty(state, 'currentBalance', { get: balance });
   const check = () => {
     if (state.stopped) throw new Error('사용자 요청으로 중지했습니다.');
     const allowed = state.phase === 'draws' ? location.pathname === '/ko/event' :
@@ -593,6 +597,10 @@ void (async () => {
     el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
   };
   const clickFresh = async (getCard, pick) => {
+    if (actionJitter && pick === activeAction?.pickVisit) {
+      await sleep(actionDelay(1000));
+      check();
+    }
     let deadline = Date.now() + 10000;
     let extended = false;
     let pausedFocusMs = state.focusWaitMs;
@@ -929,6 +937,7 @@ void (async () => {
       slots.remaining = opening.remaining;
       slots.target = Math.min(5,opening.remaining);
       while (slots.completed < slots.target) {
+        if (actionJitter) await sleep(actionDelay(1000));
         const button = await waitFor(() => {
           const current = slotControl();
           if (!current || !enabled(current.button) || current.button.closest('[inert]')) return false;
@@ -1045,6 +1054,7 @@ void (async () => {
 
     let expected = startCount;
 
+    if (actionJitter && expected < 30) await sleep(actionDelay(1000));
     while (expected < 30) {
       check();
       // The site replaces the draw button and counter during animation. Reacquire
@@ -1083,8 +1093,9 @@ void (async () => {
       state.completed++;
       console.log(`[100 뽑기] ${state.completed}/${target}회 성공 확인 · 오늘 ${expected}/30회`);
 
-      // shortcut: 뽑기 애니메이션을 최소 4초 기다립니다. 더 길어지면 간격을 늘리세요.
-      await sleep(Math.max(0, 4000 - (Date.now() - clickedAt)));
+      // Apply the pacing interval after confirming success. The next iteration
+      // still checks the current counter, balance and button before dispatch.
+      await sleep(Math.max(0, actionDelay(4000) - (Date.now() - clickedAt)));
       const reward = [...document.querySelectorAll('.l1l2-flakehub-popup-common-received_reward')]
         .find(visible)?.innerText.trim();
       if (reward) {

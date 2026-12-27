@@ -90,6 +90,9 @@ function fixture(options) {
       let left = 10;
       function animate() {
         if (--left) return requestAnimationFrame(animate);
+        if (options.balanceChange) {
+          document.querySelector('nav + span').textContent = String(9999 - (draws - options.draws + 1) * 100);
+        }
         draws++; note('draw:confirmed'); renderDraws();
         if (options.milestones && draws === 30) {
           main.insertAdjacentHTML('beforeend','<div id="stds-gift-dialog-overview"><div class="stds-dialog-panel"><p>캡슐 뽑기 결과</p><button>닫기</button></div></div>');

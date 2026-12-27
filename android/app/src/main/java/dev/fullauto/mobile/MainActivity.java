@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.util.*;
 
 public final class MainActivity extends Activity {
+    private static java.lang.ref.WeakReference<MainActivity> currentActivity=new java.lang.ref.WeakReference<>(null);
     static final int BG=0xfff3f3ec, WHITE=0xfffbfbf6, INK=0xff202c25,
             SUB=0xff505d54, MUTED=0xff647169, LINE=0xffd6ddd4, PALE=0xffe5ece3,
             TEAL=0xff285846, RED=0xff9a4036;
@@ -27,7 +28,8 @@ public final class MainActivity extends Activity {
     private LinearLayout root;
     private String editing;
     private final Map<String,AccountJob> jobs=new LinkedHashMap<>();
-    private final Map<String,TextView> stages=new LinkedHashMap<>(), summaries=new LinkedHashMap<>();
+    private final Map<String,TextView> stages=new LinkedHashMap<>(), summaries=new LinkedHashMap<>(),
+            runBalances=new LinkedHashMap<>();
     private FrameLayout foregroundHost;
     private TextView batchProgress;
     private final List<String> results=new ArrayList<>();
@@ -39,6 +41,16 @@ public final class MainActivity extends Activity {
     private String pendingReport;
     private HeaderArt headerArt;
     private UpdateFlow updates;
+    private DailySchedule daily;
+
+    static boolean usingAccount() {
+        MainActivity activity=currentActivity.get();
+        return activity!=null && (activity.queue!=null || activity.stats!=null || activity.editing!=null);
+    }
+    static void dailyChanged() {
+        MainActivity activity=currentActivity.get();
+        if (activity!=null && !usingAccount() && !activity.isFinishing() && !activity.isDestroyed()) activity.dashboard();
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -59,7 +71,10 @@ public final class MainActivity extends Activity {
         root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         try { supported=WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE); }
         catch (RuntimeException e) { supported=false; }
-        if (supported) accounts=new Accounts(getSharedPreferences("profiles",MODE_PRIVATE));
+        if (supported) accounts=new Accounts(getSharedPreferences("profiles",MODE_PRIVATE),!DailyRun.active());
+        daily=new DailySchedule(this);
+        currentActivity=new java.lang.ref.WeakReference<>(this);
+        daily.ensure();
         dashboard();
         updates=new UpdateFlow(this,()->queue==null && editing==null && stats==null);
         updates.check(false);
@@ -178,6 +193,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout header=row();
         flex(header,title("FullAuto100",TITLE_SP));
+        if (supported) header.addView(button("예약",BG,TEAL,this::scheduleSettings));
         header.addView(button("도움말",BG,TEAL,this::help));
         content.addView(header);
         gap(content,12);
@@ -186,6 +202,23 @@ public final class MainActivity extends Activity {
             content.addView(title("WebView 업데이트 필요",TITLE_SP));
             gap(content,8);
             content.addView(label("Android 시스템 WebView를 업데이트한 뒤 다시 여세요. 계정별 프로필을 지원하는 WebView가 필요합니다.",BODY_SP,SUB,false));
+            return;
+        }
+
+        LinearLayout scheduleCard=surface(12);
+        LinearLayout scheduleHeader=row();
+        LinearLayout scheduleText=column(0);
+        scheduleText.addView(title("매일 예약 실행",SECTION_SP));
+        scheduleText.addView(label(DailyRun.active()?"예약 실행 중":daily.status(),CAPTION_SP,TEAL,true));
+        flex(scheduleHeader,scheduleText);
+        scheduleCard.addView(scheduleHeader);
+        if (DailyRun.active()) {
+            scheduleCard.addView(button("예약 실행 중지",WHITE,RED,DailyRun::cancelActive));
+        } else if (!daily.lastResult().isEmpty()) {
+            scheduleCard.addView(label(daily.lastResult(),CAPTION_SP,SUB,false));
+        }
+        if (DailyRun.active()) {
+            content.addView(scheduleCard);
             return;
         }
 
@@ -215,6 +248,8 @@ public final class MainActivity extends Activity {
             list.addView(accountRow(accounts.order.get(index),index+1,scroll));
         }
         content.addView(list);
+        gap(content,12);
+        content.addView(scheduleCard);
         if (!accounts.order.isEmpty()) {
             gap(content,12);
             content.addView(label("계정 관리에서 실행 순서와 최근 5회 기록을 확인할 수 있습니다.",CAPTION_SP,MUTED,false));
@@ -227,6 +262,75 @@ public final class MainActivity extends Activity {
             footer.addView(start);
             root.addView(footer);
         }
+    }
+
+    private void scheduleSettings() {
+        LinearLayout box=column(20);
+        box.addView(label(DailyRun.active()?"예약 실행 중":daily.status(),BODY_SP,TEAL,true));
+        CheckBox enabled=choice("매일 자동 실행");
+        enabled.setChecked(daily.enabled());
+        box.addView(enabled);
+        int[] times={daily.start(),daily.end()};
+        LinearLayout timeRow=row();
+        Button from=button("시작 "+clock(times[0]),PALE,TEAL,()->{});
+        Button to=button("종료 "+clock(times[1]),PALE,TEAL,()->{});
+        from.setOnClickListener(v->chooseTime(times,0,"시작",from));
+        to.setOnClickListener(v->chooseTime(times,1,"종료",to));
+        flex(timeRow,from);
+        timeRow.addView(new Space(this),dp(8),1);
+        flex(timeRow,to);
+        box.addView(timeRow);
+        gap(box,8);
+        box.addView(label("휴대폰 시간 기준으로 매일 선택한 시간대 안에서 한 번 실행합니다. 시작과 종료가 같으면 해당 시각에 예약합니다.",CAPTION_SP,SUB,false));
+        gap(box,6);
+        box.addView(label("연결된 모든 계정의 미션·슬롯·뽑기를 최대 3개씩 처리합니다. 뽑기에는 계정당 최대 3,000 플레이크가 사용됩니다.",CAPTION_SP,SUB,false));
+        List<String> ids=accounts.connected();
+        Set<String> prizes=accounts.prizeAccounts(ids);
+        if (!ids.isEmpty()) {
+            gap(box,16);
+            divider(box);
+            gap(box,12);
+            box.addView(title("계정별 경품 응모",SECTION_SP));
+            box.addView(label("수동 실행과 예약 실행에 함께 적용합니다. 실행 중 변경한 설정은 다음 실행부터 적용됩니다.",CAPTION_SP,SUB,false));
+            addPrizeOptions(box,ids,prizes);
+        }
+        if (android.os.Build.VERSION.SDK_INT>=31 && !daily.permitted()) {
+            gap(box,10);
+            box.addView(label("화면을 끈 상태에서 예약을 시작하려면 Android의 알람 및 리마인더 권한이 필요합니다.",CAPTION_SP,SUB,false));
+        }
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(box);
+        new AlertDialog.Builder(this).setTitle("매일 예약 실행").setView(scroll)
+            .setNegativeButton("취소",null)
+            .setPositiveButton(!daily.permitted()?"저장 및 권한 설정":"저장",(dialog,which)->{
+                accounts.savePrizeAccounts(ids,prizes);
+                daily.configure(enabled.isChecked(),times[0],times[1]);
+                dashboard();
+                if (enabled.isChecked() && !daily.permitted()) {
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                            android.net.Uri.parse("package:"+getPackageName())));
+                    } catch (ActivityNotFoundException unavailable) {
+                        toast("시스템 설정의 알람 및 리마인더에서 권한을 허용하세요.");
+                    }
+                }
+            }).show();
+    }
+
+    private static String clock(int minute) { return String.format(Locale.KOREA,"%02d:%02d",minute/60,minute%60); }
+
+    private void chooseTime(int[] times,int index,String title,Button button) {
+        int minute=times[index];
+        new TimePickerDialog(this,(picker,hour,minutes)->{
+            times[index]=hour*60+minutes;
+            button.setText(String.format(Locale.KOREA,"%s %s",title,clock(times[index])));
+        },minute/60,minute%60,true).show();
+    }
+
+    private boolean dailyBusy() {
+        if (!DailyRun.active()) return false;
+        toast("예약 실행이 진행 중입니다.");
+        return true;
     }
 
     private View newSeparator() {
@@ -310,6 +414,7 @@ public final class MainActivity extends Activity {
         } else if (latest.isEmpty()) {
             text.addView(label("연결됨",CAPTION_SP,TEAL,false));
         }
+        if (accounts.ready(id)) text.addView(label(flakeText(id),CAPTION_SP,TEAL,true));
         if (!latest.isEmpty()) {
             String[] parts=latest.split("\n",3);
             TextView last=label(parts[0]+(parts.length>1?"\n"+parts[1]:""),CAPTION_SP,SUB,false);
@@ -379,6 +484,7 @@ public final class MainActivity extends Activity {
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("계정 별명").setView(input)
             .setNegativeButton("취소",null).setPositiveButton(id==null?"로그인":"저장",null).show();
         dialog.getButton(-1).setOnClickListener(v->{
+            if (dailyBusy()) { dialog.dismiss(); return; }
             String name=input.getText().toString().trim();
             if (name.isEmpty()) { input.setError("별명을 입력하세요."); return; }
             for (String other:accounts.order) if (!other.equals(id) && name.equalsIgnoreCase(accounts.name(other))) {
@@ -390,6 +496,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void showStats(String id) {
+        if (dailyBusy()) return;
         int offset=root.getChildAt(0).getScrollY();
         stats=new StatsScreen(this,root,accounts,id,()->{
             stats=null;
@@ -400,9 +507,20 @@ public final class MainActivity extends Activity {
         stats.open();
     }
 
+    private String flakeText(String id) {
+        Accounts.FlakeBalance balance=accounts.flakeBalance(id);
+        if (balance==null) return "보유 플레이크 · 확인 전";
+        String checked=new java.text.SimpleDateFormat("yyyy.MM.dd HH:mm",Locale.KOREA)
+            .format(new Date(balance.checkedAt()));
+        return String.format(Locale.KOREA,"보유 플레이크 %,d\n%s 확인",balance.amount(),checked);
+    }
+
     private void menu(String id) {
         List<String> items=new ArrayList<>();
-        if (accounts.ready(id)) items.add("이 계정만 실행");
+        if (accounts.ready(id)) {
+            items.add("이 계정만 실행");
+            items.add("플레이크 새로고침");
+        }
         items.add("계정 정보");
         items.add("로그인 관리");
         items.add("최근 5회 기록");
@@ -411,8 +529,10 @@ public final class MainActivity extends Activity {
         if (accounts.order.indexOf(id)<accounts.order.size()-1) items.add("아래로 이동");
         items.add("계정 삭제");
         new AlertDialog.Builder(this).setTitle(accounts.name(id)).setItems(items.toArray(new String[0]),(d,index)->{
+            if (dailyBusy()) return;
             switch (items.get(index)) {
                 case "이 계정만 실행" -> confirm(Collections.singletonList(id));
+                case "플레이크 새로고침" -> refreshFlakes(id);
                 case "계정 정보" -> showStats(id);
                 case "로그인 관리" -> login(id);
                 case "최근 5회 기록" -> history(id);
@@ -421,9 +541,44 @@ public final class MainActivity extends Activity {
                 case "아래로 이동" -> {accounts.move(id,1);dashboard();}
                 case "계정 삭제" -> new AlertDialog.Builder(this).setTitle(accounts.name(id)+" 삭제")
                     .setMessage("앱에서 이 계정의 연결과 기록을 지웁니다. 사용 중인 웹 프로필은 앱 프로세스가 다시 시작될 때 삭제됩니다. STOVE 회원 자격은 유지됩니다.")
-                    .setNegativeButton("취소",null).setPositiveButton("삭제",(a,b)->{accounts.delete(id);ReportFile.purge(this,true);dashboard();}).show();
+                    .setNegativeButton("취소",null).setPositiveButton("삭제",(a,b)->{
+                        if (!dailyBusy()) {accounts.delete(id);ReportFile.purge(this,true);dashboard();}
+                    }).show();
             }
         }).show();
+    }
+    private void refreshFlakes(String id) {
+        editing=id;
+        root.removeAllViews();
+        LinearLayout header=column(16);
+        LinearLayout bar=row();
+        flex(bar,title(accounts.name(id),TITLE_SP));
+        bar.addView(button("닫기",BG,SUB,this::leaveLogin));
+        header.addView(bar);
+        TextView status=label("플레이크샵에서 최신 잔액 확인 중",BODY_SP,TEAL,true);
+        header.addView(status);
+        root.addView(header);
+        FrameLayout panel=new FrameLayout(this);
+        flex(root,panel);
+        try {
+            shop=new Shop(panel,id,Shop.Mode.BALANCE,false,new Shop.Listener() {
+                public String authorize(String member) {
+                    return accounts.matches(id,member) ? "" : "연결된 계정을 로그인 관리에서 다시 확인하세요.";
+                }
+                public void balance(String member,long amount) {
+                    accounts.saveFlakeBalance(id,member,amount,System.currentTimeMillis());
+                }
+                public void show(String stage,String ignored) { status.setText(stage); }
+                public void result(String result,String message) {
+                    if (!id.equals(editing)) return;
+                    leaveLogin();
+                    toast(result.equals("ready")?"플레이크 잔액을 갱신했습니다.":message);
+                }
+            });
+        } catch (IOException | RuntimeException e) {
+            leaveLogin();
+            toast("웹 프로필을 열지 못했습니다.");
+        }
     }
     private void history(String id) {
         JSONArray logs=accounts.logs(id);
@@ -432,8 +587,8 @@ public final class MainActivity extends Activity {
         info(accounts.name(id)+"  ·  최근 기록",lines.isEmpty()?"실행 기록이 없습니다.":String.join("\n\n",lines));
     }
     private void login(String id) {
+        if (dailyBusy()) return;
         editing=id;
-        accounts.ready(id,false);
         root.removeAllViews();
         LinearLayout header=column(16);
         LinearLayout bar=row();
@@ -446,6 +601,7 @@ public final class MainActivity extends Activity {
         gap(header,8);
         TextView host=label("reward.onstove.com",CAPTION_SP,SUB,false);
         header.addView(host);
+        header.addView(label("SNS 로그인 시 ‘로그인 유지’가 있으면 선택하세요. 인증을 마치면 샵으로 돌아와 연결을 확인하세요.",CAPTION_SP,SUB,false));
         var autofill=getSystemService(android.view.autofill.AutofillManager.class);
         if (autofill!=null && !autofill.isEnabled()) {
             header.addView(label("자동완성을 쓰려면 기기 설정에서 비밀번호 관리자를 선택하세요.",CAPTION_SP,SUB,false));
@@ -461,11 +617,14 @@ public final class MainActivity extends Activity {
         FrameLayout panel=new FrameLayout(this);
         flex(root,panel);
         try {
-            shop=new Shop(panel,id,false,false,new Shop.Listener() {
+            shop=new Shop(panel,id,Shop.Mode.LOGIN,false,new Shop.Listener() {
                 public String authorize(String member) {
                     String result=accounts.bind(id,member,true);
                     if (result.isEmpty() && !accounts.hasStats(id)) ReportFile.purge(MainActivity.this,true);
                     return result;
+                }
+                public void balance(String member,long amount) {
+                    accounts.saveFlakeBalance(id,member,amount,System.currentTimeMillis());
                 }
                 public void show(String stage,String ignored) {
                     host.setText(stage);
@@ -473,7 +632,7 @@ public final class MainActivity extends Activity {
                 }
                 public void result(String status,String message) {
                     if (!id.equals(editing)) return;
-                    accounts.ready(id,status.equals("ready"));
+                    if (status.equals("ready")) accounts.ready(id,true);
                     leaveLogin();
                     toast(status.equals("ready")?"플레이크샵 연결을 확인했습니다.":message);
                 }
@@ -485,10 +644,7 @@ public final class MainActivity extends Activity {
         if (shop!=null) {shop.dispose();shop=null;}
     }
 
-    private void confirm(List<String> ids) {
-        if (ids.isEmpty() || queue!=null) return;
-        Set<String> prizeAccounts=new HashSet<>();
-        LinearLayout box=column(20);
+    private void addPrizeOptions(LinearLayout box,List<String> ids,Set<String> prizeAccounts) {
         for (int index=0; index<ids.size(); index++) {
             String id=ids.get(index);
             LinearLayout line=row();
@@ -497,7 +653,7 @@ public final class MainActivity extends Activity {
             LinearLayout account=column(0);
             account.addView(label(accounts.name(id),BODY_SP,INK,true));
             CheckBox prize=choice("STOVE 포인트 경품 응모");
-            prize.setChecked(false);
+            prize.setChecked(prizeAccounts.contains(id));
             prize.setContentDescription(accounts.name(id)+" STOVE 포인트 경품 응모");
             prize.setOnCheckedChangeListener((view,checked)->{
                 if (checked) prizeAccounts.add(id);
@@ -509,7 +665,15 @@ public final class MainActivity extends Activity {
             if (index+1<ids.size()) divider(box);
         }
         gap(box,8);
-        box.addView(label("체크한 계정만 경품 응모를 진행합니다. 계정당 최대 1회이며 사이트에 표시된 비용이 추가됩니다.",CAPTION_SP,SUB,false));
+        box.addView(label("체크한 계정만 실행당 최대 1회 응모합니다. 사이트에 표시된 플레이크가 추가로 사용됩니다.",CAPTION_SP,SUB,false));
+    }
+    private void confirm(List<String> ids) {
+        if (ids.isEmpty() || queue!=null || dailyBusy()) return;
+        Set<String> prizeAccounts=accounts.prizeAccounts(ids);
+        LinearLayout box=column(20);
+        addPrizeOptions(box,ids,prizeAccounts);
+        gap(box,6);
+        box.addView(label("설정 저장 또는 실행 시작을 누르면 다음 수동 실행과 매일 예약에도 이 선택을 적용합니다.",CAPTION_SP,TEAL,true));
         gap(box,16);
         box.addView(label("최대 3개 계정을 동시에 실행합니다. 각 계정은 미션·설문 보상과 슬롯을 처리한 뒤 남은 100 플레이크 뽑기를 진행합니다. 뽑기에는 계정당 최대 3,000 플레이크가 사용됩니다.",BODY_SP,SUB,false));
         gap(box,16);
@@ -521,7 +685,13 @@ public final class MainActivity extends Activity {
         box.addView(label("‘잠금 실행 중’이 표시되면 화면을 끌 수 있습니다. 화면 유지 모드에서는 앱을 열어 두세요.",CAPTION_SP,SUB,false));
         ScrollView scroll=new ScrollView(this);scroll.addView(box);
         new AlertDialog.Builder(this).setTitle("병렬 실행 확인").setView(scroll)
+            .setNeutralButton("설정 저장",(d,i)->{
+                accounts.savePrizeAccounts(ids,prizeAccounts);
+                toast("계정별 경품 응모 설정을 저장했습니다.");
+            })
             .setNegativeButton("취소",null).setPositiveButton("실행 시작",(d,i)->{
+                if (dailyBusy()) return;
+                accounts.savePrizeAccounts(ids,prizeAccounts);
                 results.clear();
                 queue=new RunQueue(ids,prizeAccounts,RunQueue.PARALLEL_LIMIT);
                 keepAwake(true);
@@ -631,10 +801,13 @@ public final class MainActivity extends Activity {
             card.addView(title(accounts.name(id),SECTION_SP));
             TextView stage=label("대기",BODY_SP,TEAL,true);
             TextView details=label("",CAPTION_SP,SUB,false);
+            TextView balance=label(flakeText(id),CAPTION_SP,TEAL,true);
             card.addView(stage);
             card.addView(details);
+            card.addView(balance);
             stages.put(id,stage);
             summaries.put(id,details);
+            runBalances.put(id,balance);
             list.addView(card);
             gap(list,8);
         }
@@ -691,6 +864,11 @@ public final class MainActivity extends Activity {
                     summaries.get(id).setText(progress);
                 }
             }
+            public void balance(String member,long amount) {
+                if (current() && accounts.saveFlakeBalance(id,member,amount,System.currentTimeMillis())) {
+                    runBalances.get(id).setText(flakeText(id));
+                }
+            }
             public void result(String status,String details) {
                 if (!current() || !run.advance(id)) return;
                 String title=switch(status) {
@@ -704,13 +882,14 @@ public final class MainActivity extends Activity {
                 root.post(()->{if (run==queue) next();});
             }
         };
-        try { job.worker=new Shop(panel,id,true,run.prize(id),listener); }
+        try { job.worker=new Shop(panel,id,Shop.Mode.AUTOMATIC,run.prize(id),listener); }
         catch (IOException|RuntimeException e) { listener.result("error","이 계정의 웹 프로필을 열지 못했습니다."); }
     }
     private void finishAccount(String id,AccountJob job,String title,String details) {
         jobs.remove(id);
-        accounts.record(id,title,job.summary+"\n"+details);
-        results.add(accounts.name(id)+"    "+title+"\n"+(job.summary.isEmpty()?details:job.summary));
+        String balance=flakeText(id);
+        accounts.record(id,title,job.summary+"\n"+balance+"\n"+details);
+        results.add(accounts.name(id)+"    "+title+"\n"+(job.summary.isEmpty()?details:job.summary)+"\n"+balance);
         if (stages.containsKey(id)) stages.get(id).setText(title);
         if (summaries.containsKey(id) && job.summary.isEmpty()) summaries.get(id).setText(details);
         job.close();
@@ -730,6 +909,7 @@ public final class MainActivity extends Activity {
         foregroundHost=null;
         stages.clear();
         summaries.clear();
+        runBalances.clear();
         batchProgress=null;
         waiting=false;
         keepAwake(false);
@@ -761,6 +941,12 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        daily.ensure();
+        if (!usingAccount()) dashboard();
+    }
+
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (focused && queue!=null) keepAwake(true);
@@ -769,6 +955,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         visible=false;
+        if (shop!=null) shop.saveSession();
         if (queue!=null && backgroundPanel==null && !preparing) {
             for (String id:new ArrayList<>(jobs.keySet())) {
                 if (queue.advance(id)) finishAccount(id,jobs.get(id),"중단됨","앱이 비활성화되어 중단했습니다. 마지막 결과를 확인하세요.");
@@ -784,6 +971,7 @@ public final class MainActivity extends Activity {
         if (stats!=null) stats.stop();
         if (queue!=null) stop();
         dispose();
+        if (currentActivity.get()==this) currentActivity.clear();
         super.onDestroy();
     }
 }

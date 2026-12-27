@@ -16,6 +16,81 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28)
 public class ProfileRunTest {
+    @Test public void sessionRecoveryReloadsOnceBeforeActionsAndNeverReplaysAnActiveJob() {
+        Shop.SessionCheck session=new Shop.SessionCheck();
+        for (int i=0;i<9;i++) {
+            assertEquals(Shop.SessionCheck.Decision.CONTINUE,session.observe("\"login\"",false));
+        }
+        assertEquals(Shop.SessionCheck.Decision.RELOAD,session.observe("\"login\"",false));
+        for (int i=0;i<10;i++) {
+            assertEquals(Shop.SessionCheck.Decision.CONTINUE,session.observe("\"unknown\"",false));
+        }
+        assertEquals(Shop.SessionCheck.Decision.CONTINUE,session.observe("\"login\"",false));
+        assertEquals(Shop.SessionCheck.Decision.CONTINUE,session.observe("{\"member\":\"101\",\"balance\":123}",false));
+        Shop.SessionCheck finalBalance=new Shop.SessionCheck();
+        for (int i=0;i<9;i++) {
+            assertEquals(Shop.SessionCheck.Decision.CONTINUE,finalBalance.observe("\"login\"",true));
+        }
+        assertEquals(Shop.SessionCheck.Decision.SIGN_IN,finalBalance.observe("\"login\"",true));
+    }
+
+    @Test public void scheduledPrizesFollowTheMemberAcrossRestartsAndQueueChanges() {
+        SharedPreferences prefs=RuntimeEnvironment.getApplication()
+            .getSharedPreferences("scheduled-prizes",Context.MODE_PRIVATE);
+        Accounts accounts=new Accounts(prefs);
+        assertNull(DailyRun.scheduledQueue(accounts));
+        for (int i=1;i<=4;i++) {
+            String id=accounts.add("계정 "+i);
+            assertEquals("",accounts.bind(id,MemberKey.digest(String.valueOf(i)),true));
+            accounts.ready(id,true);
+        }
+        List<String> ids=accounts.connected();
+        String first=ids.get(0), last=ids.get(3);
+        assertTrue(accounts.prizeAccounts(ids).isEmpty());
+        accounts.enable(last,false);
+        accounts.savePrizeAccounts(ids,java.util.Set.of(first,last));
+        accounts.savePrizeAccounts(List.of(first),java.util.Set.of());
+        accounts=new Accounts(prefs);
+        assertEquals("",accounts.bind(last,MemberKey.digest("4"),true));
+        RunQueue run=DailyRun.scheduledQueue(accounts);
+        assertFalse(run.prize(first));
+        assertFalse(run.active().contains(last));
+        assertTrue(run.advance(first));
+        assertTrue(run.active().contains(last));
+        assertTrue(run.prize(last));
+        accounts.savePrizeAccounts(ids,java.util.Set.of());
+        assertTrue(run.prize(last));
+        assertFalse(DailyRun.scheduledQueue(accounts).prize(last));
+        accounts.savePrizeAccounts(ids,java.util.Set.of(first,last));
+        assertEquals("",accounts.bind(last,MemberKey.digest("5"),true));
+        assertFalse(DailyRun.scheduledQueue(accounts).prize(last));
+        accounts.delete(first);
+        assertFalse(prefs.contains("prize."+first));
+    }
+
+    @Test public void flakeBalancePersistsAndBelongsToTheBoundAccount() {
+        SharedPreferences prefs=RuntimeEnvironment.getApplication()
+            .getSharedPreferences("flake-balances",Context.MODE_PRIVATE);
+        Accounts records=new Accounts(prefs);
+        String first=records.add("A"), second=records.add("B");
+        String firstMember=MemberKey.digest("1001"), secondMember=MemberKey.digest("2002");
+        assertEquals("",records.bind(first,firstMember,true));
+        assertEquals("",records.bind(second,secondMember,true));
+        assertTrue(records.saveFlakeBalance(first,firstMember,0,2000));
+        assertFalse(records.saveFlakeBalance(first,firstMember,100,1000));
+        assertFalse(records.saveFlakeBalance(first,secondMember,500,3000));
+        assertTrue(records.saveFlakeBalance(second,secondMember,500,3000));
+
+        records=new Accounts(prefs);
+        assertEquals(new Accounts.FlakeBalance(0,2000),records.flakeBalance(first));
+        assertEquals(new Accounts.FlakeBalance(500,3000),records.flakeBalance(second));
+        assertEquals("",records.bind(first,MemberKey.digest("3003"),true));
+        assertNull(records.flakeBalance(first));
+        assertFalse(records.saveFlakeBalance(first,firstMember,100,4000));
+        records.delete(second);
+        assertNull(records.flakeBalance(second));
+    }
+
     @Test public void webLoginParticipatesInAutofillWhileAutomationDoesNot() {
         var activity=Robolectric.buildActivity(android.app.Activity.class).setup();
         var view=new android.webkit.WebView(activity.get());

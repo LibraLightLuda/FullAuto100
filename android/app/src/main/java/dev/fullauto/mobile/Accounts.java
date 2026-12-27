@@ -9,18 +9,25 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 
 final class Accounts {
+    record FlakeBalance(long amount, long checkedAt) {}
+
     final List<String> order = new ArrayList<>();
     private final SharedPreferences prefs;
     Accounts(SharedPreferences prefs) {
+        this(prefs,true);
+    }
+    Accounts(SharedPreferences prefs,boolean recoverInterrupted) {
         this.prefs = prefs;
         for (String id : prefs.getString("order","").split(",")) {
             if (!id.isEmpty()) order.add(id);
         }
-        String interrupted = prefs.getString("active","");
-        Set<String> interruptedIds=new HashSet<>(prefs.getStringSet("activeIds",Collections.emptySet()));
-        if (order.contains(interrupted)) interruptedIds.add(interrupted);
-        for (String id:interruptedIds) if (order.contains(id)) record(id,"중단됨","앱 종료 전 마지막 결과를 확인하세요.");
-        clean();
+        if (recoverInterrupted) {
+            String interrupted = prefs.getString("active","");
+            Set<String> interruptedIds=new HashSet<>(prefs.getStringSet("activeIds",Collections.emptySet()));
+            if (order.contains(interrupted)) interruptedIds.add(interrupted);
+            for (String id:interruptedIds) if (order.contains(id)) record(id,"중단됨","앱 종료 전 마지막 결과를 확인하세요.");
+            clean();
+        }
     }
     private void clean() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return;
@@ -37,6 +44,25 @@ final class Accounts {
     String name(String id) { return prefs.getString("name."+id,""); }
     boolean ready(String id) { return prefs.getBoolean("ready."+id,false); }
     boolean enabled(String id) { return ready(id) && prefs.getBoolean("enabled."+id,true); }
+    Set<String> prizeAccounts(Collection<String> ids) {
+        Set<String> selected=new HashSet<>();
+        for (String id:ids) {
+            if (ready(id) && prefs.getBoolean("prize."+id,false)) selected.add(id);
+        }
+        return selected;
+    }
+    void savePrizeAccounts(Collection<String> shown,Set<String> selected) {
+        var edit=prefs.edit();
+        for (String id:shown) {
+            if (order.contains(id) && ready(id)) edit.putBoolean("prize."+id,selected.contains(id));
+        }
+        edit.apply();
+    }
+    List<String> connected() {
+        List<String> ids=new ArrayList<>();
+        for (String id:order) if (ready(id)) ids.add(id);
+        return ids;
+    }
     void enable(String id,boolean value) { prefs.edit().putBoolean("enabled."+id,value).apply(); }
     void ready(String id,boolean value) { prefs.edit().putBoolean("ready."+id,value).apply(); }
     void rename(String id,String name) { prefs.edit().putString("name."+id,name).apply(); }
@@ -52,12 +78,26 @@ final class Accounts {
             }
         }
         var edit=prefs.edit().putString("member."+id,member);
-        if (!previous.equals(member)) edit.remove("stats."+id).remove("roster."+id);
+        if (!previous.equals(member)) {
+            edit.remove("stats."+id).remove("roster."+id).remove("prize."+id)
+                .remove("flakes."+id).remove("flakesAt."+id);
+        }
         edit.apply();
         return "";
     }
     boolean matches(String id,String member) {
         return order.contains(id) && !member.isEmpty() && member.equals(prefs.getString("member."+id,""));
+    }
+    FlakeBalance flakeBalance(String id) {
+        long checkedAt=prefs.getLong("flakesAt."+id,0);
+        return checkedAt == 0 ? null : new FlakeBalance(prefs.getLong("flakes."+id,0),checkedAt);
+    }
+    boolean saveFlakeBalance(String id,String member,long amount,long checkedAt) {
+        if (amount < 0 || checkedAt <= 0 || !matches(id,member)) return false;
+        FlakeBalance previous=flakeBalance(id);
+        if (previous!=null && previous.checkedAt()>checkedAt) return false;
+        prefs.edit().putLong("flakes."+id,amount).putLong("flakesAt."+id,checkedAt).apply();
+        return true;
     }
     boolean hasStats(String id) { return prefs.contains("stats."+id); }
     AccountStats stats(String id) {
@@ -100,6 +140,7 @@ final class Accounts {
     void delete(String id) {
         order.remove(id);
         prefs.edit().putString("order",String.join(",",order)).putBoolean("delete."+id,true)
+            .remove("flakes."+id).remove("flakesAt."+id).remove("prize."+id)
             .remove("roster."+id).remove("stats."+id).remove("member."+id).remove("name."+id).remove("enabled."+id).remove("log."+id).remove("ready."+id).apply();
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return;
         try {

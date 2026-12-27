@@ -5,8 +5,6 @@ import android.net.Uri;
 import android.os.*;
 import android.view.ViewGroup;
 import android.webkit.*;
-import androidx.webkit.WebViewCompat;
-import androidx.webkit.WebViewFeature;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import org.json.*;
@@ -23,6 +21,7 @@ final class StatsReader extends WebViewClient {
     private final String id;
     private final Listener listener;
     private WebView view;
+    private CookieManager cookies;
     private String identity,script,member;
     private boolean reading,started,closed;
     private AccountStats pending;
@@ -40,11 +39,8 @@ final class StatsReader extends WebViewClient {
     void start(ViewGroup parent,boolean onlyRoster) {
         this.onlyRoster=onlyRoster;
         try {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                view=new WebView(parent.getContext());
-                WebViewCompat.setProfile(view,id);
-                if (!WebViewCompat.getProfile(view).getName().equals(id)) throw new IllegalStateException();
-            } else throw new IllegalStateException();
+            view=new WebView(parent.getContext());
+            cookies=ProfileCookies.attach(view,id);
             Shop.configureAutofill(view,true);
             if (!(parent instanceof android.widget.FrameLayout)) view.setAlpha(0);
             view.setFocusable(false);
@@ -225,6 +221,7 @@ final class StatsReader extends WebViewClient {
         view=null;
         if (old.getParent() instanceof ViewGroup parent) parent.removeView(old);
         old.stopLoading();
+        ProfileCookies.flush(cookies);
         old.destroy();
     }
 }

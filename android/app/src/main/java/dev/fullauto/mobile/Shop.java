@@ -8,8 +8,6 @@ import android.view.*;
 import android.view.autofill.AutofillManager;
 import android.webkit.*;
 import android.widget.FrameLayout;
-import androidx.webkit.WebViewCompat;
-import androidx.webkit.WebViewFeature;
 import org.json.JSONObject;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -17,8 +15,11 @@ import java.util.*;
 
 final class Shop {
     static final String HOME = "https://reward.onstove.com/ko";
+    enum Mode { LOGIN, AUTOMATIC, BALANCE }
+
     interface Listener {
         String authorize(String member);
+        void balance(String member, long amount);
         void show(String stage, String summary);
         void result(String status, String details);
     }
@@ -28,30 +29,40 @@ final class Shop {
     private final FrameLayout frame;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ArrayList<WebView> children = new ArrayList<>();
+    private final Mode mode;
     private final boolean automatic, prize;
     private final WebView root;
+    private CookieManager cookies;
+    private final SessionCheck session=new SessionCheck();
     private boolean disposed, injected, ending, loginVerified;
-    private int ack, generation, hiddenChecks, loginChecks;
+    private int ack, generation, hiddenChecks;
     private final String probe, identity;
+    private String verifiedMember, pendingStatus, pendingDetails;
+    private long lastBalance = -1;
 
-    Shop(FrameLayout frame, String id, boolean automatic, boolean prize, Listener listener) throws IOException {
+    Shop(FrameLayout frame, String id, Mode mode, boolean prize, Listener listener) throws IOException {
 
         this.id = id;
         this.frame = frame;
         this.listener = listener;
-        this.automatic = automatic;
+        this.mode = mode;
+        this.automatic = mode == Mode.AUTOMATIC;
         this.prize = prize;
         identity = asset("identity.js");
-        probe = "(" + asset("probe.js") + ")(" + identity + ")";
+        probe = "(" + asset("probe.js") + ")(" + identity + ",true)";
         root = create(true);
         frame.addView(root);
-        if (automatic) {
+        if (mode != Mode.LOGIN) {
             // Prevent manual taps from racing a submitted action.
             View shield = new View(frame.getContext());
             shield.setClickable(true);
             frame.addView(shield);
-            handler.postDelayed(() -> fail("로그인 상태와 미션 화면을 확인하지 못했습니다."), 45000);
+            handler.postDelayed(() -> fail(automatic
+                ? "로그인 상태와 미션 화면을 확인하지 못했습니다."
+                : "플레이크 잔액을 확인하지 못했습니다. 로그인 상태를 확인하세요."),
+                automatic ? 45000 : 30000);
         }
+        if (mode != Mode.LOGIN) root.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
         root.loadUrl(HOME);
     }
 
@@ -70,6 +81,10 @@ final class Shop {
     }
     private void fail(String message) {
         if (disposed || ending) return;
+        if (pendingStatus != null) {
+            finishBalanceRefresh(false);
+            return;
+        }
         ending = true;
         handler.post(() -> { if (!disposed) listener.result("error",message); });
     }
@@ -80,7 +95,7 @@ final class Shop {
     }
 
     private void finishAutofill(boolean verified) {
-        if (automatic) return;
+        if (mode != Mode.LOGIN) return;
         AutofillManager autofill=frame.getContext().getSystemService(AutofillManager.class);
         if (autofill==null || !autofill.isEnabled()) return;
         if (verified) autofill.commit();
@@ -89,20 +104,15 @@ final class Shop {
 
     @SuppressLint("SetJavaScriptEnabled")
     private WebView create(boolean main) {
-        WebView view;
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            view = new WebView(frame.getContext());
-            WebViewCompat.setProfile(view,id);
-            var profile = WebViewCompat.getProfile(view);
-            if (!id.equals(profile.getName())) {
-                view.destroy();
-                throw new IllegalStateException("계정 프로필 불일치");
-            }
-            profile.getCookieManager().setAcceptThirdPartyCookies(view,true);
-        } else {
-            throw new IllegalStateException("WebView 계정 분리를 지원하지 않습니다.");
+        WebView view = new WebView(frame.getContext());
+        try {
+            CookieManager manager=ProfileCookies.attach(view,id);
+            if (main) cookies=manager;
+        } catch (RuntimeException failure) {
+            view.destroy();
+            throw failure;
         }
-        configureAutofill(view,automatic);
+        configureAutofill(view,mode != Mode.LOGIN);
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -117,7 +127,7 @@ final class Shop {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                 if (disposed || ending) return true;
                 Uri url = request.getUrl();
-                if (request.isForMainFrame() && main && automatic && !shop(url)) {
+                if (request.isForMainFrame() && main && mode != Mode.LOGIN && !shop(url)) {
                     fail("플레이크샵을 벗어났습니다. 계정 로그인을 확인하세요.");
                     return true;
                 }
@@ -125,22 +135,25 @@ final class Shop {
             }
             @Override public void onPageStarted(WebView v,String url,Bitmap icon) {
                 if (disposed || ending) return;
-                if (!automatic) {
+                if (main) generation++;
+                if (mode == Mode.LOGIN) {
                     if (top() == v) listener.show(Uri.parse(url).getHost(),"");
                     return;
                 }
                 if (!main) return;
-                generation++;
-                if (injected || !shop(Uri.parse(url))) fail("페이지가 바뀌어 중지했습니다. 로그인 상태를 확인하세요.");
+                if ((injected && pendingStatus == null) || !shop(Uri.parse(url))) {
+                    fail("페이지가 바뀌어 중지했습니다. 로그인 상태를 확인하세요.");
+                }
             }
             @Override public void onPageFinished(WebView v,String url) {
-                if (!disposed && !ending && main && automatic && !injected && shop(Uri.parse(url))) {
+                if (!disposed && !ending && main && mode != Mode.LOGIN
+                    && (!injected || pendingStatus != null) && shop(Uri.parse(url))) {
                     int current = ++generation;
                     handler.postDelayed(() -> prepare(current),500);
                 }
             }
             @Override public void onReceivedError(WebView v,WebResourceRequest request,WebResourceError error) {
-                if (automatic && main && request.isForMainFrame()) fail("네트워크 오류로 페이지를 열지 못했습니다.");
+                if (mode != Mode.LOGIN && main && request.isForMainFrame()) fail("네트워크 오류로 페이지를 열지 못했습니다.");
             }
             @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail detail) {
                 fail("WebView 연결이 끊겼습니다. 다시 열어 확인하세요.");
@@ -149,7 +162,8 @@ final class Shop {
         });
         view.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onCreateWindow(WebView parent,boolean dialog,boolean gesture,Message msg) {
-                if (disposed || ending || !main || children.size() >= 6 || (!automatic && !gesture)) return false;
+                if (disposed || ending || !main || mode == Mode.BALANCE || pendingStatus != null
+                    || children.size() >= 6 || (!automatic && !gesture)) return false;
                 try {
                     WebView child = create(false);
                     children.add(child);
@@ -163,6 +177,7 @@ final class Shop {
                 }
             }
             @Override public void onCloseWindow(WebView child) {
+                if (mode==Mode.LOGIN) saveSession();
                 handler.post(() -> remove(child));
             }
             @Override public boolean onJsConfirm(WebView v,String url,String message,JsResult result) {
@@ -199,16 +214,15 @@ final class Shop {
     }
     void verify() {
         if (!children.isEmpty()) { listener.show("로그인 창을 닫고 샵으로 돌아오세요",""); return; }
+        int current = generation;
         root.evaluateJavascript(probe, value -> {
-            if (disposed || ending) return;
-            String number = MemberKey.fromProbe(value);
-            if (!number.isEmpty()) {
-                String denied = listener.authorize(MemberKey.digest(number));
+            if (disposed || ending || generation != current) return;
+            Reading reading = reading(value);
+            if (reading != null) {
+                String denied = listener.authorize(reading.memberKey());
                 if (!denied.isEmpty()) { listener.show(denied,""); return; }
+                listener.balance(reading.memberKey(), reading.amount());
                 ending = true;
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                    WebViewCompat.getProfile(root).getCookieManager().flush();
-                }
                 loginVerified=true;
                 finishAutofill(true);
                 listener.result("ready","");
@@ -216,34 +230,108 @@ final class Shop {
             else listener.show("샵에서 로그인 후 회원번호와 잔액을 확인할 수 있어야 합니다.","");
         });
     }
+    private record Reading(String number, long amount) {
+        String memberKey() { return MemberKey.digest(number); }
+    }
+    private static Reading reading(String value) {
+        try {
+            JSONObject data = new JSONObject(value);
+            String number = data.getString("member");
+            long amount = data.getLong("balance");
+            return number.matches("[1-9][0-9]{0,19}") && amount >= 0 ? new Reading(number,amount) : null;
+        } catch (org.json.JSONException | NullPointerException invalid) {
+            return null;
+        }
+    }
+    private boolean preparing(int current) {
+        return !disposed && !ending && current == generation && (!injected || pendingStatus != null);
+    }
+    static final class SessionCheck {
+        enum Decision { CONTINUE, RELOAD, SIGN_IN }
+        private int unresolved, signedOut;
+        private boolean reloaded;
+
+        Decision observe(String value,boolean engineStarted) {
+            boolean login="\"login\"".equals(value);
+            signedOut=login ? signedOut+1 : 0;
+            unresolved=login || "\"unknown\"".equals(value) ? unresolved+1 : 0;
+            if (!engineStarted && !reloaded && unresolved>=10) {
+                reloaded=true;
+                signedOut=0;
+                unresolved=0;
+                return Decision.RELOAD;
+            }
+            return signedOut>=10 ? Decision.SIGN_IN : Decision.CONTINUE;
+        }
+    }
     private void prepare(int current) {
-        if (disposed || ending || injected || current != generation) return;
+        if (!preparing(current)) return;
         root.evaluateJavascript(probe,value -> {
-            if (disposed || ending || injected || current != generation) return;
-            loginChecks = "\"login\"".equals(value) ? loginChecks + 1 : 0;
-            if (loginChecks >= 10) {
-                fail("로그인이 필요합니다. 로그인 관리에서 다시 연결하세요.");
+            if (!preparing(current)) return;
+            SessionCheck.Decision decision=session.observe(value,injected);
+            if (decision==SessionCheck.Decision.RELOAD) {
+                generation++;
+                listener.show("저장된 로그인 상태 다시 확인 중","");
+                root.loadUrl(HOME);
+                return;
+            }
+            if (decision==SessionCheck.Decision.SIGN_IN) {
+                fail("STOVE 로그인이 필요합니다. 관리 → 로그인 관리에서 다시 연결하세요.");
                 return;
             }
             hiddenChecks = "\"hidden\"".equals(value) ? hiddenChecks + 1 : 0;
             if (hiddenChecks >= 4) {
-                ending = true;
-                listener.result("hidden","WebView 화면이 비활성화되었습니다.");
+                fail("WebView 화면이 비활성화되었습니다.");
                 return;
             }
-            String number = MemberKey.fromProbe(value);
-            if (!number.isEmpty()) {
-                String denied = listener.authorize(MemberKey.digest(number));
+            Reading reading = reading(value);
+            if (reading != null) {
+                String member = reading.memberKey();
+                if (pendingStatus != null) {
+                    boolean sameMember = verifiedMember.equals(member);
+                    if (sameMember) listener.balance(member, reading.amount());
+                    finishBalanceRefresh(sameMember);
+                    return;
+                }
+                String denied = listener.authorize(member);
                 if (!denied.isEmpty()) { fail(denied); return; }
-                start(number);
+                listener.balance(member, reading.amount());
+                if (mode == Mode.BALANCE) {
+                    ending = true;
+                    handler.removeCallbacksAndMessages(null);
+                    listener.result("ready","");
+                } else {
+                    verifiedMember = member;
+                    lastBalance = reading.amount();
+                    saveSession();
+                    start(reading.number());
+                }
             }
             else {
-                String stage = loginChecks > 0 ? "로그인 확인 중" : "미션 화면 대기 중";
+                String stage = mode == Mode.BALANCE || pendingStatus != null ? "플레이크 잔액 확인 중"
+                    : "\"login\"".equals(value) ? "로그인 확인 중" : "미션 화면 대기 중";
                 if ("\"unknown\"".equals(value)) stage = "STOVE 계정 확인 중";
                 listener.show(stage,"");
                 handler.postDelayed(() -> prepare(current),750);
             }
         });
+    }
+    private void refreshAfterRun(String status, String details) {
+        pendingStatus = status;
+        pendingDetails = details;
+        generation++;
+        handler.removeCallbacksAndMessages(null);
+        handler.postDelayed(() -> finishBalanceRefresh(false),12000);
+        listener.show("최종 플레이크 확인 중","");
+        root.loadUrl(HOME);
+    }
+    private void finishBalanceRefresh(boolean success) {
+        if (disposed || ending || pendingStatus == null) return;
+        ending = true;
+        handler.removeCallbacksAndMessages(null);
+        String details = pendingDetails;
+        if (!success) details += (details.isEmpty() ? "" : "\n") + "최종 플레이크 잔액을 다시 확인하지 못했습니다.";
+        listener.result(pendingStatus,details);
     }
     private void start(String number) {
         injected = true;
@@ -269,16 +357,24 @@ final class Shop {
                 int ticket = data.getInt("request");
                 if (ticket > ack) { closeChildren(); ack = ticket; }
                 listener.show(data.getString("stage"),data.getString("summary"));
+                long amount = data.optLong("balance",-1);
+                if (amount >= 0 && amount != lastBalance) {
+                    listener.balance(verifiedMember,amount);
+                    lastBalance = amount;
+                }
                 String status = data.getString("status");
                 if (!status.equals("running")) {
-                    ending = true;
-                    listener.result(status,data.getString("details"));
+                    refreshAfterRun(status,data.getString("details"));
                 } else handler.postDelayed(this::poll,200);
             } catch (Exception e) { fail("실행 상태를 읽지 못했습니다. 다시 실행하기 전에 결과를 확인하세요."); }
         });
     }
+    void saveSession() {
+        if (!disposed) ProfileCookies.flush(cookies);
+    }
     void dispose() {
         if (disposed) return;
+        saveSession();
         disposed = true;
         if (!loginVerified) finishAutofill(false);
         handler.removeCallbacksAndMessages(null);

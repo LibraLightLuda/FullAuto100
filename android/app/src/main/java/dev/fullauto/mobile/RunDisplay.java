@@ -1,7 +1,7 @@
 package dev.fullauto.mobile;
 
-import android.app.Activity;
 import android.app.Presentation;
+import android.content.Context;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -18,7 +18,7 @@ final class RunDisplay implements AutoCloseable {
     private Presentation window;
     private FrameLayout panel;
 
-    FrameLayout open(Activity owner, Runnable lost) {
+    FrameLayout open(Context owner, Runnable lost) {
         int dpi = Math.min(320,owner.getResources().getDisplayMetrics().densityDpi);
         int width = 400 * dpi / 160;
         int height = 720 * dpi / 160;
