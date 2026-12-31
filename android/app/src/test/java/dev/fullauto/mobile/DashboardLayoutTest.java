@@ -94,7 +94,7 @@ public class DashboardLayoutTest {
             start.performClick();
             AlertDialog confirm=ShadowAlertDialog.getLatestAlertDialog();
             View dialog=confirm.getWindow().getDecorView();
-            assertNotNull(withText(dialog,"경품 응모 안 함"));
+            assertFalse(((CheckBox)withText(dialog,"STOVE 포인트 경품 응모")).isChecked());
             assertNotNull(withText(dialog,"3,000 플레이크"));
             assertNotNull(withText(dialog,accounts.name(connected)));
             assertTrue(((CheckBox)withText(dialog,"화면 잠금 중에도 실행")).isChecked());
@@ -117,7 +117,7 @@ public class DashboardLayoutTest {
         }
     }
 
-    @Test public void prizeChangesShareOneEditorCancelDiscardsAndTwoTapsStartSavedChoices() throws Exception {
+    @Test public void manualPrizeSelectionsResetAndNeverChangeTheScheduledChoices() throws Exception {
         var controller=Robolectric.buildActivity(MainActivity.class).setup();
         MainActivity activity=controller.get();
         try {
@@ -187,9 +187,11 @@ public class DashboardLayoutTest {
             AlertDialog third=ShadowAlertDialog.getLatestAlertDialog();
             choices.clear();
             collectChecks(third.getWindow().getDecorView(),choices);
-            assertEquals(1,choices.size());
+            assertEquals(3,choices.size());
             assertTrue(choices.get(0).isChecked());
-            assertNotNull(withText(third.getWindow().getDecorView(),"경품 응모 2개 계정 · 추가 비용"));
+            assertFalse(choices.get(1).isChecked());
+            assertFalse(choices.get(2).isChecked());
+            choices.get(1).setChecked(true);
             third.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
             schedule.invoke(activity);
             AlertDialog edit=ShadowAlertDialog.getLatestAlertDialog();
@@ -206,7 +208,8 @@ public class DashboardLayoutTest {
             View root=(View)field("root").get(activity);
             withText(root,"2개 계정 실행").performClick();
             AlertDialog last=ShadowAlertDialog.getLatestAlertDialog();
-            assertNotNull(withText(last.getWindow().getDecorView(),"경품 응모 1개 계정 · 추가 비용"));
+            assertNotNull(withText(last.getWindow().getDecorView(),"이번 실행의 경품 응모"));
+            assertFalse(((CheckBox)withText(last.getWindow().getDecorView(),"STOVE 포인트 경품 응모")).isChecked());
             // Simulate an unavailable lock service. Pause before either mode opens a WebView.
             org.robolectric.Shadows.shadowOf(activity.getApplication()).declareComponentUnbindable(
                 new android.content.ComponentName(activity,RunService.class));
@@ -219,13 +222,18 @@ public class DashboardLayoutTest {
             stop.invoke(activity);
             withText(root,"2개 계정 실행").performClick();
             AlertDialog foreground=ShadowAlertDialog.getLatestAlertDialog();
+            choices.clear();
+            collectChecks(foreground.getWindow().getDecorView(),choices);
+            assertFalse(choices.get(1).isChecked());
+            assertFalse(choices.get(2).isChecked());
+            choices.get(1).setChecked(true);
             ((CheckBox)withText(foreground.getWindow().getDecorView(),"화면 잠금 중에도 실행")).setChecked(false);
             foreground.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             RunQueue run=(RunQueue)field("queue").get(activity);
             assertNotNull(run);
-            assertFalse(run.prize(a));
-            assertTrue(run.prize(b));
+            assertTrue(run.prize(a));
+            assertFalse(run.prize(b));
             assertEquals(java.util.Set.of(b),accounts.prizeAccounts(List.of(a,b)));
         } finally {
             field("queue").set(activity,null);
@@ -336,7 +344,7 @@ public class DashboardLayoutTest {
             withText(root,"2개 계정 실행").performClick();
             AlertDialog confirm=dialog(width,height,"confirm");
             assertNotNull(withText(confirm.getWindow().getDecorView(),"3,000 플레이크"));
-            assertNotNull(withText(confirm.getWindow().getDecorView(),"경품 응모 1개 계정 · 추가 비용"));
+            assertNotNull(withText(confirm.getWindow().getDecorView(),"이번 실행의 경품 응모"));
             confirm.dismiss();
 
             withText(root,"더보기").performClick();
@@ -400,16 +408,26 @@ public class DashboardLayoutTest {
             var job=Class.forName("dev.fullauto.mobile.MainActivity$AccountJob");
             var newJob=job.getDeclaredConstructor(MainActivity.class,android.widget.FrameLayout.class);
             newJob.setAccessible(true);
-            var finish=MainActivity.class.getDeclaredMethod("finishAccount",String.class,job,String.class,String.class);
+            var finish=MainActivity.class.getDeclaredMethod("finishAccount",String.class,job,String.class,String.class,List.class);
             finish.setAccessible(true);
-            finish.invoke(activity,a,newJob.newInstance(activity,new android.widget.FrameLayout(activity)),"완료","미션 보상 수령");
-            finish.invoke(activity,b,newJob.newInstance(activity,new android.widget.FrameLayout(activity)),"확인 필요","로그인을 확인하세요.");
+            accounts.record(a,"일부 미완료","",List.of("이전 실행의 미션"));
+            finish.invoke(activity,a,newJob.newInstance(activity,new android.widget.FrameLayout(activity)),"완료","미션 보상 수령",List.of());
+            finish.invoke(activity,b,newJob.newInstance(activity,new android.widget.FrameLayout(activity)),"일부 미완료","",List.of("테스트 방문 미션","오늘의 슬롯 · 1회 남음"));
             var end=MainActivity.class.getDeclaredMethod("finishQueue",String.class);
             end.setAccessible(true);
             end.invoke(activity,"병렬 실행 결과");
             AlertDialog report=dialog(width,height,"result");
-            assertNotNull(withText(report.getWindow().getDecorView(),accounts.name(b)+" · 확인 필요"));
+            assertNotNull(withText(report.getWindow().getDecorView(),accounts.name(b)+" · 일부 미완료"));
+            assertNotNull(withText(report.getWindow().getDecorView(),"• 테스트 방문 미션"));
+            assertNotNull(withText(report.getWindow().getDecorView(),"• 오늘의 슬롯 · 1회 남음"));
+            assertTrue(accounts.latestOmissions(a).isEmpty());
+            assertEquals(List.of("테스트 방문 미션","오늘의 슬롯 · 1회 남음"),accounts.latestOmissions(b));
             report.dismiss();
+            View recent=withText(root,"마지막 실행 누락 2개");
+            recent.performClick();
+            AlertDialog missing=ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(withText(missing.getWindow().getDecorView(),"테스트 방문 미션\n오늘의 슬롯 · 1회 남음"));
+            missing.dismiss();
             assertEquals(List.of(a,b,c),accounts.order);
         } finally {
             resources.updateConfiguration(previous,resources.getDisplayMetrics());

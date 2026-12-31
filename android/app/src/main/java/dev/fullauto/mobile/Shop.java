@@ -23,6 +23,9 @@ final class Shop {
         void balance(String member, long amount);
         void show(String stage, String summary);
         void result(String status, String details);
+        default void result(String status,String details,List<String> omissions) {
+            result(status,details);
+        }
     }
 
     private final String id;
@@ -39,6 +42,7 @@ final class Shop {
     private int ack, generation, hiddenChecks;
     private final String probe, identity;
     private String verifiedMember, pendingStatus, pendingDetails;
+    private List<String> pendingOmissions=List.of();
     private long lastBalance = -1;
 
     Shop(FrameLayout frame, String id, Mode mode, boolean prize, Listener listener) throws IOException {
@@ -324,9 +328,10 @@ final class Shop {
             }
         });
     }
-    private void refreshAfterRun(String status, String details) {
+    private void refreshAfterRun(String status, String details,List<String> omissions) {
         pendingStatus = status;
         pendingDetails = details;
+        pendingOmissions = omissions;
         generation++;
         handler.removeCallbacksAndMessages(null);
         handler.postDelayed(() -> finishBalanceRefresh(false),12000);
@@ -339,7 +344,7 @@ final class Shop {
         handler.removeCallbacksAndMessages(null);
         String details = pendingDetails;
         if (!success) details += (details.isEmpty() ? "" : "\n") + "최종 플레이크 잔액을 다시 확인하지 못했습니다.";
-        listener.result(pendingStatus,details);
+        listener.result(pendingStatus,details,pendingOmissions);
     }
     private void start(String number) {
         injected = true;
@@ -372,7 +377,13 @@ final class Shop {
                 }
                 String status = data.getString("status");
                 if (!status.equals("running")) {
-                    refreshAfterRun(status,data.getString("details"));
+                    var items=data.optJSONArray("omissions");
+                    Set<String> omissions=new LinkedHashSet<>();
+                    if (items!=null) for (int i=0;i<items.length();i++) {
+                        String name=items.optString(i,"").trim();
+                        if (!name.isEmpty()) omissions.add(name);
+                    }
+                    refreshAfterRun(status,data.getString("details"),List.copyOf(omissions));
                 } else handler.postDelayed(this::poll,200);
             } catch (Exception e) { fail("실행 상태를 읽지 못했습니다. 다시 실행하기 전에 결과를 확인하세요."); }
         });

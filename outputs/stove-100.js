@@ -155,6 +155,11 @@ void (async () => {
   };
   const titleOf = card => text(mobileMissions
     ? mobileTitle(card) : card?.querySelector('p.text-xl,h2,h3,h4') || card?.querySelector('p'));
+  const displayTitle = card => {
+    if (!mobileMissions) return titleOf(card);
+    const title = mobileTitle(card);
+    return (title?.innerText || title?.textContent || '').replace(/\s+/g, ' ').trim();
+  };
   const missionScope = '[id^="mission-widget-"],[id^="content-mission-swiper-"],[id^="survey-mission-swiper-"],[id^="mission-banner-swiper-"]';
   const mobileMissionSection = card => {
     if (card.closest(missionScope)) return true;
@@ -186,6 +191,12 @@ void (async () => {
     return (widget?.id || '') + '|' + (id || titleOf(card) || keyOf(card));
   };
   const isPrize = card => /^경품응모(?:하기)?$/.test(titleOf(card));
+  const reportTitle = label => normalize(label).replace(/^(?:인기게시글|설문|클릭배너):/, '');
+  const optionalMission = label => /^(?:(?:스토브|stove)포인트)?경품응모(?:하기)?$|미니게임.*(?:플레이|참여)|앱.*로그인|게임설치|상품구매|플레이타임/i.test(reportTitle(label));
+  const omitFromMobileReport = record => mobileMissions && (record.status === 'manual' || optionalMission(record.label));
+  const pendingMissions = () => state.missionResults
+    .filter(record => !record.received && record.status !== 'excluded' && !omitFromMobileReport(record))
+    .map(record => record.label);
   const excluded = card => !enabled(pickClaim(card)) && !rewardCards('post').includes(card) && !rewardCards('survey').includes(card) && ((isPrize(card) && !state.options.enterStovePoints) ||
     /미니게임.*(?:플레이|참여)|앱.*로그인|(?:게임설치|상품구매|플레이타임)/.test(
       card?.closest('[id^="mission-banner-swiper-"]') ? text(card) : titleOf(card)));
@@ -798,7 +809,18 @@ void (async () => {
       if (excluded(getCard())) { skip(getCard()); record.status = 'excluded'; return; }
       if (done(getCard())) { record.received = true; record.status = 'received'; return; }
       const prize = isPrize(getCard());
-      if (prize && !claimOnly && !achieved(getCard()) && !enabled(pickClaim(getCard()))) await enterPrize(record, getCard);
+      if (prize && !claimOnly && !achieved(getCard()) && !enabled(pickClaim(getCard()))) {
+        try {
+          await enterPrize(record, getCard);
+        } catch (error) {
+          check();
+          // Continue only after the prize flow has safely returned to the mission screen.
+          if (!mobileMissions || state.phase !== 'missions') throw error;
+          record.status = 'excluded';
+          console.warn('[경품 응모] ' + error.message);
+          return;
+        }
+      }
       if (prepare && !achieved(getCard()) && !enabled(pickClaim(getCard()))) await prepare(getCard);
       if (!prize && !achieved(getCard()) && !enabled(pickClaim(getCard())) && pickVisit && !record.missionClicked) {
         networkStage('visit');
@@ -850,8 +872,10 @@ void (async () => {
       if (!record.received && record.status !== 'excluded') {
         const responses = action.responses.filter(response => response.stage === action.stage);
         const response = responses.find(response => response.failed || response.code || response.status >= 400) || responses[responses.length - 1];
-        addFailure(record.label, action.stage === 'claim' ? '받기' : '미션하기',
-          record.failureReason || '보상 수령 완료를 확인하지 못했습니다.', response);
+        if (!omitFromMobileReport(record)) {
+          addFailure(record.label, action.stage === 'claim' ? '받기' : '미션하기',
+            record.failureReason || '보상 수령 완료를 확인하지 못했습니다.', response);
+        }
       }
       for (const popup of action.windows) closeOne(popup);
       if (background) await background.close();
@@ -883,7 +907,7 @@ void (async () => {
       const received = new Set(cards.filter(done).map(hrefOf));
       return cards.filter(card => !received.has(hrefOf(card)));
     };
-    const labelFor = (kind, card) => ({ mission: '', post: '인기 게시글: ', survey: '설문: ', banner: '클릭 배너: ' })[kind] + titleOf(card);
+    const labelFor = (kind, card) => ({ mission: '', post: '인기 게시글: ', survey: '설문: ', banner: '클릭 배너: ' })[kind] + displayTitle(card);
     for (const [kind, cards] of [['mission', primaryCards()], ['post', linksToProcess('post')],
       ['survey', rewardCards('survey')], ['banner', linksToProcess('banner')]]) {
       for (const card of cards) {
@@ -912,7 +936,7 @@ void (async () => {
         visited.add(key);
         if (excluded(card)) { skip(card); continue; }
         const getCard = () => missionCards().find(item => missionKey(item) === key);
-        const record = recordFor('mission:' + key, titleOf(card), 'mission');
+        const record = recordFor('mission:' + key, displayTitle(card), 'mission');
         await processCard(record, getCard, claimOnly ? null : pickGo, null, claimOnly);
         if (claimOnly && record.received) {
           state.failures = state.failures.filter(failure => failure.미션 !== record.label);
@@ -968,7 +992,7 @@ void (async () => {
         if (record) Object.assign(record, { received: true, status: 'received' });
       }
     }
-    state.pending = state.missionResults.filter(record => !record.received && record.status !== 'excluded').map(record => record.label);
+    state.pending = pendingMissions();
   };
 
   const dialogPanels = () => [...document.querySelectorAll('.stds-dialog-panel,[role="dialog"],[role="alertdialog"]')].filter(visible);
@@ -1252,12 +1276,15 @@ void (async () => {
       const receivedLinks = new Set(cards.filter(done).map(card => card.querySelector('a[href]')?.href).filter(Boolean));
       return cards.filter(card => !receivedLinks.has(card.querySelector('a[href]')?.href));
     });
+    const reportedTitles = new Set(state.missionResults.map(record => reportTitle(record.label)));
     state.pending = [...new Set([
-      ...state.missionResults.filter(record => !record.received && record.status !== 'excluded').map(record => record.label),
+      ...pendingMissions(),
       ...(state.phase === 'missions' && location.origin === 'https://reward.onstove.com' && /^\/ko\/?$/.test(location.pathname)
         ? [...new Set([...missionCards(), ...extraPending])]
-          .filter(card => !done(card) && !excluded(card)).map(titleOf) : [])
+          .filter(card => !done(card) && !excluded(card))
+          .map(displayTitle).filter(label => !mobileMissions || (label && !optionalMission(label) && !reportedTitles.has(reportTitle(label)))) : [])
     ])];
+    if (mobileMissions) state.reportableMissions = state.missionResults.filter(record => !omitFromMobileReport(record));
     if (state.status === 'complete' && state.pending.length) state.status = 'partial';
     state.endBalance = balance();
     const startBalance = state.startBalance ?? null;

@@ -105,12 +105,15 @@ final class DailyRun {
                 if (current() && !summary.isEmpty()) job.summary=summary;
             }
             public void result(String status,String details) {
+                result(status,details,List.of());
+            }
+            public void result(String status,String details,List<String> omissions) {
                 if (!current() || !queue.advance(id)) return;
                 boolean success=status.equals("complete");
                 if (success) completed++;
                 else needsReview++;
                 String title=success ? "예약 완료" : status.equals("partial") ? "예약 일부 미완료" : "예약 확인 필요";
-                close(id,title,details);
+                close(id,title,details,omissions);
                 handler.post(DailyRun.this::next);
             }
         };
@@ -121,11 +124,11 @@ final class DailyRun {
         }
     }
 
-    private void close(String id,String title,String details) {
+    private void close(String id,String title,String details,List<String> omissions) {
         Job job=jobs.remove(id);
         Accounts.FlakeBalance balance=accounts.flakeBalance(id);
         String line=balance==null ? "" : String.format(Locale.KOREA,"마지막 확인 플레이크 %,d\n",balance.amount());
-        accounts.record(id,title,job.summary+"\n"+line+details);
+        accounts.record(id,title,job.summary+"\n"+line+details,omissions);
         if (job.shop!=null) job.shop.dispose();
         host.removeView(job.panel);
     }
@@ -137,7 +140,7 @@ final class DailyRun {
         ended=true;
         handler.removeCallbacksAndMessages(null);
         if (queue!=null) queue.stop();
-        for (String id:new ArrayList<>(jobs.keySet())) close(id,"예약 중지","이미 보낸 요청은 반영될 수 있습니다.");
+        for (String id:new ArrayList<>(jobs.keySet())) close(id,"예약 중지","이미 보낸 요청은 반영될 수 있습니다.",List.of());
         display.close();
         schedule.result(message);
         if (active.get()==this) active.clear();

@@ -80,6 +80,7 @@ final class Accounts {
         var edit=prefs.edit().putString("member."+id,member);
         if (!previous.equals(member)) {
             edit.remove("stats."+id).remove("roster."+id).remove("prize."+id)
+                .remove("omissions."+id)
                 .remove("flakes."+id).remove("flakesAt."+id);
         }
         edit.apply();
@@ -140,7 +141,7 @@ final class Accounts {
     void delete(String id) {
         order.remove(id);
         prefs.edit().putString("order",String.join(",",order)).putBoolean("delete."+id,true)
-            .remove("flakes."+id).remove("flakesAt."+id).remove("prize."+id)
+            .remove("flakes."+id).remove("flakesAt."+id).remove("prize."+id).remove("omissions."+id)
             .remove("roster."+id).remove("stats."+id).remove("member."+id).remove("name."+id).remove("enabled."+id).remove("log."+id).remove("ready."+id).apply();
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return;
         try {
@@ -163,12 +164,30 @@ final class Accounts {
         catch (JSONException e) { return new JSONArray(); }
     }
     void record(String id,String title,String details) {
+        record(id,title,details,List.of());
+    }
+    List<String> latestOmissions(String id) {
+        List<String> values=new ArrayList<>();
+        try {
+            JSONArray items=new JSONArray(prefs.getString("omissions."+id,"[]"));
+            for (int i=0;i<items.length();i++) {
+                String item=items.optString(i,"");
+                if (!item.isBlank()) values.add(item);
+            }
+        } catch (JSONException invalid) {
+            return List.of();
+        }
+        return values;
+    }
+    void record(String id,String title,String details,List<String> omissions) {
         String time = new SimpleDateFormat("MM.dd  HH:mm", Locale.KOREA).format(new Date());
         JSONArray recent = new JSONArray().put(time + "    " + title + "\n" + details.trim());
         JSONArray old = logs(id);
         for (int i=0; i<Math.min(old.length(),4); i++) recent.put(old.optString(i));
         Set<String> active=activeIds();
         active.remove(id);
-        prefs.edit().putString("log."+id,recent.toString()).remove("active").putStringSet("activeIds",active).apply();
+        prefs.edit().putString("log."+id,recent.toString())
+            .putString("omissions."+id,new JSONArray(omissions).toString())
+            .remove("active").putStringSet("activeIds",active).apply();
     }
 }

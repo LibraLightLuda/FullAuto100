@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
             runBalances=new LinkedHashMap<>();
     private FrameLayout foregroundHost;
     private TextView batchProgress;
-    private record RunResult(String name,String status,String summary) {}
+    private record RunResult(String name,String status,String summary,List<String> omissions) {}
     private final List<RunResult> results=new ArrayList<>();
     private boolean supported, visible, waiting, finishing, preparing;
     private RunDisplay runDisplay;
@@ -447,7 +447,7 @@ public final class MainActivity extends Activity {
             box.addView(label("홈에서 계정을 연결한 뒤 응모할 계정을 선택하세요.",BODY_SP,SUB,false));
         } else {
             gap(box,6);
-            box.addView(label("수동·예약 공통 · 기본값은 미응모",CAPTION_SP,SUB,false));
+            box.addView(label("매일 예약에 적용 · 기본값은 미응모",CAPTION_SP,SUB,false));
             gap(box,6);
             box.addView(label("계정당 최대 1회 응모합니다. 플레이크샵에 표시된 비용이 추가로 듭니다.",CAPTION_SP,RED,true));
             gap(box,12);
@@ -578,6 +578,13 @@ public final class MainActivity extends Activity {
         String latest=accounts.logs(id).optString(0,"");
         String result=latest.isEmpty()?"실행 기록 없음":"최근  "+latest.split("\n",2)[0].replace("    "," · ");
         card.addView(label(result,CAPTION_SP,result.contains("확인 필요")?RED:SUB,false));
+        List<String> omissions=accounts.latestOmissions(id);
+        if (!omissions.isEmpty()) {
+            gap(card,6);
+            Button missing=button("마지막 실행 누락 "+omissions.size()+"개",WARN,RED,
+                ()->info(accounts.name(id)+" · 마지막 실행 누락",String.join("\n",omissions)));
+            card.addView(missing);
+        }
         if (!running) {
             gap(card,8);
             LinearLayout actions=row();
@@ -603,7 +610,7 @@ public final class MainActivity extends Activity {
         gap(body,12);
         tip(body,"계정 연결","계정 추가에서 별명을 정하고 STOVE에 로그인하세요. 샵으로 돌아와 연결 확인을 누릅니다. 같은 회원은 중복으로 연결하거나 실행할 수 없습니다.");
         tip(body,"선택과 실행","체크한 계정을 목록 순서로 최대 3개씩 진행합니다. 오류가 나도 다음 계정을 처리합니다. 관리에서 개별 실행과 순서 변경이 가능합니다.");
-        tip(body,"예약과 경품 응모","예약은 체크와 관계없이 연결된 모든 계정에 적용됩니다. 경품은 예약·응모에서 따로 선택한 계정만 응모하며 추가 비용이 듭니다.");
+        tip(body,"예약과 경품 응모","예약은 연결된 모든 계정에 적용됩니다. 응모는 수동 실행 확인창 또는 예약·응모에서 계정별로 선택하며 추가 비용이 듭니다.");
         tip(body,"잠금과 중지","잠금 실행 중 표시가 나오면 화면을 꺼도 됩니다. 화면 유지 모드에서는 앱을 열어 두세요. 이미 보낸 요청은 취소되지 않습니다. 다시 실행하기 전에 관리에서 최근 기록을 확인하세요.");
         tip(body,"로그인과 기록","이 기기에 계정별 웹 데이터와 최근 5회 기록을 저장합니다. STOVE 세션이 만료되면 관리 → 로그인 관리에서 다시 연결하세요.");
         body.addView(label("FullAuto100 "+BuildConfig.VERSION_NAME+" · 비공식 앱",CAPTION_SP,MUTED,false));
@@ -882,7 +889,7 @@ public final class MainActivity extends Activity {
     }
     private void confirm(List<String> ids) {
         if (ids.isEmpty() || queue!=null || dailyBusy()) return;
-        Set<String> prizes=accounts.prizeAccounts(ids);
+        Set<String> prizes=new HashSet<>();
         LinearLayout box=column(16);
         LinearLayout cost=column(12);
         cost.setBackground(fill(PALE,12));
@@ -891,28 +898,16 @@ public final class MainActivity extends Activity {
         cost.addView(label("1회 100 플레이크 · 최대 30회",CAPTION_SP,SUB,false));
         box.addView(cost);
         gap(box,12);
-        if (!prizes.isEmpty()) {
-            box.addView(label("경품 응모 "+prizes.size()+"개 계정 · 추가 비용",BODY_SP,RED,true));
-            box.addView(label("계정당 최대 1회 응모합니다. 플레이크샵에 표시된 비용이 추가로 듭니다.",CAPTION_SP,SUB,false));
-        } else box.addView(label("경품 응모 안 함",BODY_SP,TEAL,true));
-        box.addView(label("응모 설정은 홈의 예약·응모에서 변경하세요.",CAPTION_SP,SUB,false));
         gap(box,10);
         CheckBox background=choice("화면 잠금 중에도 실행");
         background.setChecked(true);
         box.addView(background);
         divider(box);
         gap(box,12);
+        box.addView(label("이번 실행의 경품 응모",SECTION_SP,INK,true));
+        box.addView(label("체크한 계정만 최대 1회 응모하며, 플레이크가 추가로 사용됩니다.",CAPTION_SP,RED,false));
         box.addView(label("실행 순서 · 최대 "+RunQueue.PARALLEL_LIMIT+"개씩 동시 실행",CAPTION_SP,SUB,true));
-        for (int i=0;i<ids.size();i++) {
-            String id=ids.get(i);
-            gap(box,8);
-            LinearLayout line=row();
-            line.addView(position(i+1));
-            line.addView(new Space(this),dp(8),1);
-            flex(line,label(accounts.name(id),BODY_SP,INK,true));
-            if (prizes.contains(id)) line.addView(label("  응모",CAPTION_SP,TEAL,true));
-            box.addView(line);
-        }
+        addPrizeOptions(box,ids,prizes);
         present(sheet(ids.size()+"개 계정 실행 확인",box)
             .setNegativeButton("취소",null).setPositiveButton("실행 시작",(d,i)->{
                 if (dailyBusy() || queue!=null) return;
@@ -1102,6 +1097,9 @@ public final class MainActivity extends Activity {
                 }
             }
             public void result(String status,String details) {
+                result(status,details,List.of());
+            }
+            public void result(String status,String details,List<String> omissions) {
                 if (!current() || !run.advance(id)) return;
                 String title=switch(status) {
                     case "complete" -> "완료";
@@ -1109,7 +1107,7 @@ public final class MainActivity extends Activity {
                     case "stopped" -> "중지";
                     default -> "확인 필요";
                 };
-                finishAccount(id,job,title,details);
+                finishAccount(id,job,title,details,omissions);
                 updateProgress(run);
                 root.post(()->{if (run==queue) next();});
             }
@@ -1118,10 +1116,15 @@ public final class MainActivity extends Activity {
         catch (IOException|RuntimeException e) { listener.result("error","이 계정의 웹 프로필을 열지 못했습니다."); }
     }
     private void finishAccount(String id,AccountJob job,String title,String details) {
+        finishAccount(id,job,title,details,List.of());
+    }
+    private void finishAccount(String id,AccountJob job,String title,String details,List<String> omissions) {
         jobs.remove(id);
         String balance=flakeText(id);
-        accounts.record(id,title,job.summary+"\n"+balance+"\n"+details);
-        results.add(new RunResult(accounts.name(id),title,(job.summary.isEmpty()?details:job.summary)+"\n"+balance));
+        accounts.record(id,title,job.summary+"\n"+balance+"\n"+details,omissions);
+        String summary=(job.summary.isBlank()?"":job.summary+"\n")
+            +(details.isBlank()?"":details+"\n")+balance;
+        results.add(new RunResult(accounts.name(id),title,summary,omissions));
         if (stages.containsKey(id)) {
             stages.get(id).setText(title);
             if (!"완료".equals(title)) stages.get(id).setTextColor(RED);
@@ -1167,6 +1170,11 @@ public final class MainActivity extends Activity {
                 item.addView(label(result.name()+" · "+result.status(),BODY_SP,complete?TEAL:RED,true));
                 gap(item,4);
                 item.addView(label(result.summary(),CAPTION_SP,INK,false));
+                if (!result.omissions().isEmpty()) {
+                    gap(item,8);
+                    item.addView(label("이번 실행에서 누락",CAPTION_SP,RED,true));
+                    for (String name:result.omissions()) item.addView(label("• "+name,CAPTION_SP,INK,false));
+                }
                 body.addView(item);
             }
         }

@@ -255,7 +255,7 @@ async function checkAccounts(browser) {
 
   const prizeSource=read('../../outputs/stove100-prize.test.cjs');
   const prizeFixture=prizeSource.slice(prizeSource.indexOf('function fixture('),prizeSource.indexOf('(async()=>{'));
-  for(const enabled of [false,true]){
+  for(const {enabled,poor,missing} of [{enabled:false},{enabled:true},{enabled:true,poor:true},{enabled:false,missing:true}]){
    const prizePage=await browser.newPage({viewport:{width:390,height:560},isMobile:true});
    let requests=0;
    await prizePage.route('**/*',route=>{
@@ -264,7 +264,14 @@ async function checkAccounts(browser) {
     return route.fulfill({contentType:api?'application/json':'text/html',headers:{'access-control-allow-origin':'*'},body:api?'{}':'<meta name="viewport" content="width=device-width"><body></body>'});
    });
    await prizePage.goto('https://reward.onstove.com/ko');
-   await prizePage.evaluate('('+prizeFixture+')({})');
+   await prizePage.evaluate('('+prizeFixture+')('+JSON.stringify({poor})+')');
+   if (missing) await prizePage.evaluate(()=>{
+     const section=document.querySelector('main section');
+     section.insertAdjacentHTML('beforeend',
+       '<div class="stds-box"><h3>신규 상점 둘러보기</h3><button disabled>미션하기</button></div>'+
+       '<div class="stds-box"><h3>스토브 앱 로그인하기</h3><button>미션하기</button></div>'+
+       '<div class="stds-box"><h3>주간 미니게임 참여</h3><button disabled>받기</button></div>');
+   });
    await prizePage.evaluate(()=>delete window.__stove100Background);
    await mockMember(prizePage,'1001');
    assert.equal(await prizePage.evaluate(buildCode('1001',enabled)),true);
@@ -276,9 +283,11 @@ async function checkAccounts(browser) {
     ack=state.request;
    } while(state.status==='running' && Date.now()<end);
    console.log('prize',enabled,state);
-   assert.equal(requests,enabled?1:0);
-   assert.equal(state.status,'complete');
-   assert.equal(await prizePage.evaluate(()=>stove100.prizeEntry.confirmed),enabled);
+   assert.equal(requests,enabled&&!poor?1:0);
+   assert.equal(state.status,missing?'partial':'complete',JSON.stringify(state));
+   assert.deepEqual(state.omissions,missing?['신규 상점 둘러보기']:[]);
+   assert(!/경품응모하기|미니게임|앱로그인/.test(state.details));
+   assert.equal(await prizePage.evaluate(()=>stove100.prizeEntry.confirmed),!!(enabled&&!poor));
    await prizePage.close();
   }
   const page=await browser.newPage();
