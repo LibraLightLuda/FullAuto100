@@ -50,18 +50,20 @@ final class Releases {
         return latest;
     }
 
+    static Update cached(SharedPreferences prefs) throws JSONException {
+        return select(new JSONArray(prefs.getString("verifiedRelease","[]")));
+    }
+
     static Update latest(SharedPreferences prefs,boolean force) throws IOException,JSONException {
-        long now=System.currentTimeMillis();
-        long checked=prefs.getLong("verifiedReleaseChecked",0);
-        if (!force && checked<=now && now-checked<86_400_000L) {
-            try { return select(new JSONArray(prefs.getString("verifiedRelease","[]"))); }
-            catch (JSONException invalidCache) { /* Refresh release data. */ }
-        }
         HttpsURLConnection connection=connect(new URL(
             "https://api.github.com/repos/LibraLightLuda/FullAuto100/releases?per_page=30"),9000);
         connection.setRequestProperty("Accept","application/vnd.github+json");
+        String etag=prefs.getString("releaseEtag","");
+        if (!force && !etag.isEmpty()) connection.setRequestProperty("If-None-Match",etag);
         try {
-            if (connection.getResponseCode()!=200) throw new IOException("GitHub release list unavailable");
+            int status=connection.getResponseCode();
+            if (status==304) return cached(prefs);
+            if (status!=200) throw new IOException("GitHub release list unavailable");
             JSONArray releases=new JSONArray(read(connection.getInputStream(),4_000_000));
             Update update=select(releases);
             JSONArray cached=new JSONArray();
@@ -71,7 +73,8 @@ final class Releases {
                         .put("state","uploaded").put("name","FullAuto100-Android-v"+update.version()+".apk")
                         .put("browser_download_url",update.url()).put("digest",update.digest()).put("size",update.size()))));
             }
-            prefs.edit().putLong("verifiedReleaseChecked",now).putString("verifiedRelease",cached.toString()).apply();
+            prefs.edit().putString("releaseEtag",connection.getHeaderField("ETag"))
+                .putString("verifiedRelease",cached.toString()).apply();
             return update;
         } finally { connection.disconnect(); }
     }

@@ -18,14 +18,26 @@ final class UpdateFlow {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private Future<?> download;
     private AlertDialog progressDialog;
+    private AlertDialog updateDialog;
     private Releases.Update offer;
     private File prepared;
     private int attempt;
     private boolean checking,manual,closed,returningFromSettings;
+    private boolean returningFromUpdate;
 
     UpdateFlow(MainActivity activity,BooleanSupplier idle) {
         this.activity=activity;
         this.idle=idle;
+    }
+
+    void onAppOpen() {
+        if (returningFromUpdate || returningFromSettings || prepared!=null || download!=null ||
+            (updateDialog!=null && updateDialog.isShowing())) {
+            returningFromUpdate=false;
+            return;
+        }
+        offer=null;
+        check(false);
     }
 
     void check(boolean manualCheck) {
@@ -41,12 +53,7 @@ final class UpdateFlow {
                 activity.runOnUiThread(()->{
                     if (closed) return;
                     checking=false;
-                    if (latest!=null && Releases.newer(latest.version(),BuildConfig.VERSION_NAME)) {
-                        offer=latest;
-                        onFocus();
-                    } else if (manual && ready()) {
-                        activity.toast(latest==null?"공개 Android 릴리즈를 찾지 못했습니다.":"최신 버전을 사용 중입니다.");
-                    }
+                    showResult(latest);
                     manual=false;
                 });
             } catch (Exception failure) {
@@ -60,6 +67,16 @@ final class UpdateFlow {
         });
     }
 
+    void showResult(Releases.Update latest) {
+        if (closed || (updateDialog!=null && updateDialog.isShowing())) return;
+        if (latest!=null && Releases.newer(latest.version(),BuildConfig.VERSION_NAME)) {
+            offer=latest;
+            onFocus();
+        } else if (manual && ready()) {
+            activity.toast(latest==null?"공개 Android 릴리즈를 찾지 못했습니다.":"최신 버전을 사용 중입니다.");
+        }
+    }
+
     void onFocus() {
         if (!ready()) return;
         if (prepared!=null) {
@@ -70,17 +87,21 @@ final class UpdateFlow {
         if (offer==null || download!=null) return;
         Releases.Update update=offer;
         offer=null;
-        AlertDialog.Builder dialog=new AlertDialog.Builder(activity)
-            .setTitle("새 버전 "+update.version())
-            .setMessage("현재 버전 "+BuildConfig.VERSION_NAME+"\n새 버전을 내려받아 설치할 수 있습니다.")
-            .setNegativeButton("나중에",null);
+        LinearLayout body=activity.column(16);
+        body.addView(activity.label("현재 버전 "+BuildConfig.VERSION_NAME+"\n새 버전을 내려받아 설치할 수 있습니다.",MainActivity.BODY_SP,MainActivity.SUB,false));
         if (update.downloadable()) {
-            dialog.setPositiveButton("다운로드 및 설치",(d,i)->download(update))
-                .setNeutralButton("변경사항",(d,i)->openRelease(update));
-        } else {
-            dialog.setPositiveButton("GitHub에서 열기",(d,i)->openRelease(update));
+            activity.gap(body,12);
+            body.addView(activity.button("변경사항",MainActivity.PALE,MainActivity.TEAL,()->{
+                updateDialog.dismiss();
+                openRelease(update);
+            }));
         }
-        dialog.show();
+        AlertDialog.Builder dialog=activity.sheet("새 버전 "+update.version(),body)
+            .setNegativeButton("나중에",null);
+        if (update.downloadable()) dialog.setPositiveButton("다운로드 및 설치",(d,i)->download(update));
+        else dialog.setPositiveButton("GitHub에서 열기",(d,i)->openRelease(update));
+        updateDialog=activity.present(dialog);
+        updateDialog.setOnDismissListener(d->updateDialog=null);
     }
 
     private boolean ready() {
@@ -88,7 +109,10 @@ final class UpdateFlow {
     }
 
     private void openRelease(Releases.Update update) {
-        try { activity.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(update.page()))); }
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(update.page())));
+            returningFromUpdate=true;
+        }
         catch (ActivityNotFoundException e) { activity.toast("브라우저를 열 수 없습니다."); }
     }
 
@@ -100,10 +124,9 @@ final class UpdateFlow {
         ProgressBar bar=new ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100);
         body.addView(bar,-1,activity.dp(14));
-        progressDialog=new AlertDialog.Builder(activity).setTitle("업데이트 다운로드")
-            .setView(body).setNegativeButton("취소",(d,i)->cancelDownload()).create();
+        progressDialog=activity.sheet("업데이트 다운로드",body).setNegativeButton("취소",(d,i)->cancelDownload()).create();
         progressDialog.setOnCancelListener(d->cancelDownload());
-        progressDialog.show();
+        activity.present(progressDialog);
         int ticket=++attempt;
         Context app=activity.getApplicationContext();
         download=worker.submit(()->{
@@ -149,17 +172,21 @@ final class UpdateFlow {
         File apk=prepared;
         prepared=null;
         if (!activity.getPackageManager().canRequestPackageInstalls()) {
-            new AlertDialog.Builder(activity).setTitle("업데이트 설치 권한")
-                .setMessage("설정에서 FullAuto100의 ‘이 출처 허용’을 켠 뒤 돌아오면 설치 화면이 열립니다.")
+            LinearLayout body=activity.column(16);
+            body.addView(activity.label("설정에서 FullAuto100의 ‘이 출처 허용’을 켠 뒤 돌아오면 설치 화면이 열립니다.",MainActivity.BODY_SP,MainActivity.SUB,false));
+            activity.present(activity.sheet("업데이트 설치 권한",body)
                 .setNegativeButton("나중에",null)
-                .setPositiveButton("설정 열기",(d,i)->openPermission(apk)).show();
+                .setPositiveButton("설정 열기",(d,i)->openPermission(apk)));
             return;
         }
         Uri uri=FileProvider.getUriForFile(activity,activity.getPackageName()+".reports",apk);
         Intent install=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive");
         install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         install.setClipData(ClipData.newRawUri("FullAuto100",uri));
-        try { activity.startActivity(install); }
+        try {
+            activity.startActivity(install);
+            returningFromUpdate=true;
+        }
         catch (ActivityNotFoundException | SecurityException e) { activity.toast("Android 설치 화면을 열 수 없습니다."); }
     }
 
@@ -188,6 +215,7 @@ final class UpdateFlow {
 
     void close() {
         closed=true;
+        if (updateDialog!=null) updateDialog.dismiss();
         cancelDownload();
         worker.shutdownNow();
     }

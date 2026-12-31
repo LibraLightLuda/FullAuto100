@@ -19,6 +19,34 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28)
 public class UpdateTest {
+    @Test public void updateOfferWaitsForIdleAndAppearsOnceAcrossFocusChanges() throws Exception {
+        var controller=org.robolectric.Robolectric.buildActivity(MainActivity.class).setup();
+        MainActivity activity=controller.get();
+        controller.windowFocusChanged(true);
+        var idle=new java.util.concurrent.atomic.AtomicBoolean(false);
+        UpdateFlow updates=new UpdateFlow(activity,idle::get);
+        try {
+            var latest=Releases.select(new JSONArray().put(release("99.0.0",false)));
+            updates.showResult(latest);
+            assertNull(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog());
+            idle.set(true);
+            updates.onFocus();
+            var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(dialog);
+            assertTrue(dialog.isShowing());
+            updates.onFocus();
+            assertSame(dialog,org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog());
+            dialog.dismiss();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            updates.onFocus();
+            assertFalse(dialog.isShowing());
+            assertSame(dialog,org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog());
+        } finally {
+            updates.close();
+            controller.pause().stop().destroy();
+        }
+    }
+
     private static final String DIGEST="sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     private static final byte[] APK_BYTES="abc".getBytes(StandardCharsets.UTF_8);
 
@@ -74,7 +102,7 @@ public class UpdateTest {
         prefs.edit().putString("apk","5.0.0").putLong("checked",System.currentTimeMillis())
             .putLong("verifiedReleaseChecked",System.currentTimeMillis())
             .putString("verifiedRelease",new JSONArray().put(release("1.10.0",false)).toString()).commit();
-        assertEquals("1.10.0",Releases.latest(prefs,false).version());
+        assertEquals("1.10.0",Releases.cached(prefs).version());
     }
 
     @Test public void verifiesPublicReleaseDownloadWhenLiveInputsAreProvided() throws Exception {

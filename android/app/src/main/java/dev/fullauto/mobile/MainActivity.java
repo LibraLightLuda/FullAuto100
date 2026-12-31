@@ -15,10 +15,10 @@ import java.util.*;
 
 public final class MainActivity extends Activity {
     private static java.lang.ref.WeakReference<MainActivity> currentActivity=new java.lang.ref.WeakReference<>(null);
-    static final int BG=0xfff3f3ec, WHITE=0xfffbfbf6, INK=0xff202c25,
-            SUB=0xff505d54, MUTED=0xff647169, LINE=0xffd6ddd4, PALE=0xffe5ece3,
-            TEAL=0xff285846, RED=0xff9a4036;
-    private static final int CAPTION_SP=13, BODY_SP=14, SECTION_SP=16, TITLE_SP=18;
+    static final int BG=0xfff2f6f5, WHITE=0xffffffff, INK=0xff152c2b,
+            SUB=0xff485e5b, MUTED=0xff526966, LINE=0xffdbe6e3, PALE=0xffe5f3ef,
+            TEAL=0xff096457, RED=0xffa0392f, WARN=0xffffeee9;
+    static final int CAPTION_SP=13, BODY_SP=14, SECTION_SP=16, TITLE_SP=18;
     private static final Typeface REGULAR=Typeface.create("sans-serif",Typeface.NORMAL);
     private static final Typeface STRONG=Typeface.create(REGULAR,600,false);
     private Accounts accounts;
@@ -32,7 +32,8 @@ public final class MainActivity extends Activity {
             runBalances=new LinkedHashMap<>();
     private FrameLayout foregroundHost;
     private TextView batchProgress;
-    private final List<String> results=new ArrayList<>();
+    private record RunResult(String name,String status,String summary) {}
+    private final List<RunResult> results=new ArrayList<>();
     private boolean supported, visible, waiting, finishing, preparing;
     private RunDisplay runDisplay;
     private FrameLayout backgroundPanel;
@@ -42,6 +43,9 @@ public final class MainActivity extends Activity {
     private HeaderArt headerArt;
     private UpdateFlow updates;
     private DailySchedule daily;
+    private FirstRunDemo demo;
+    private SharedPreferences onboarding;
+    private boolean guiding;
 
     static boolean usingAccount() {
         MainActivity activity=currentActivity.get();
@@ -71,15 +75,57 @@ public final class MainActivity extends Activity {
         root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         try { supported=WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE); }
         catch (RuntimeException e) { supported=false; }
-        if (supported) accounts=new Accounts(getSharedPreferences("profiles",MODE_PRIVATE),!DailyRun.active());
         daily=new DailySchedule(this);
         currentActivity=new java.lang.ref.WeakReference<>(this);
-        daily.ensure();
-        dashboard();
-        updates=new UpdateFlow(this,()->queue==null && editing==null && stats==null);
-        updates.check(false);
+        onboarding=getSharedPreferences("onboarding",MODE_PRIVATE);
+        SharedPreferences profiles=getSharedPreferences("profiles",MODE_PRIVATE);
+        boolean existing=!profiles.getString("order","").isEmpty();
+        boolean first=!onboarding.getBoolean("seen",false);
+        if (existing && first) onboarding.edit().putBoolean("seen",true).apply();
+        guiding=onboarding.getBoolean("guide",false);
+        if (state!=null && state.getBoolean("replay")) startDemo(true,state.getInt("demoStep"));
+        else if (first && !existing) startDemo(false,state==null?0:state.getInt("demoStep"));
+        else openHome();
     }
+
+    private void openHome() {
+        if (updates==null) updates=new UpdateFlow(this,()->visible && demo==null && !usingAccount() && !DailyRun.active());
+        if (supported && accounts==null) accounts=new Accounts(getSharedPreferences("profiles",MODE_PRIVATE),!DailyRun.active());
+        daily.ensure();
+        if (supported) SessionRefresh.ensure(this);
+        dashboard();
+    }
+
+    private void startDemo(boolean replay,int index) {
+        demo=new FirstRunDemo(this,root,replay,index,()->endDemo(false),()->endDemo(true));
+    }
+
+    private void endDemo(boolean completed) {
+        if (demo==null) return;
+        boolean first=!demo.replay;
+        demo=null;
+        if (first) {
+            guiding=true;
+            onboarding.edit().putBoolean("seen",true).putBoolean("guide",true).apply();
+        }
+        if (updates==null) openHome(); else dashboard();
+        if (first && completed && supported && accounts.order.isEmpty()) editName(null);
+        if (first && visible) updates.onAppOpen();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (demo!=null) {
+            state.putBoolean("replay",demo.replay);
+            state.putInt("demoStep",demo.index());
+        }
+    }
+
     int dp(int units) {return Math.round(units*getResources().getDisplayMetrics().density);}
+    boolean compact() {
+        var config=getResources().getConfiguration();
+        return config.screenWidthDp<360 || config.fontScale>1.15f;
+    }
     LinearLayout column(int pad) {
         LinearLayout box=new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -123,6 +169,11 @@ public final class MainActivity extends Activity {
         return view;
     }
 
+    private android.graphics.drawable.Drawable feedback(int color) {
+        var ripple=android.content.res.ColorStateList.valueOf(color==TEAL ? 0x29ffffff : 0x20096457);
+        return new android.graphics.drawable.RippleDrawable(ripple,fill(color,12),null);
+    }
+
     Button button(String title,int color,int fg,Runnable action) {
         Button button=new Button(this);
         button.setAllCaps(false);
@@ -131,12 +182,12 @@ public final class MainActivity extends Activity {
         button.setTextLocale(Locale.KOREAN);
         button.setTextColor(fg);
         button.setTypeface(STRONG);
-        var feedback=android.content.res.ColorStateList.valueOf(color==TEAL ? 0x29ffffff : 0x20285846);
-        button.setBackground(new android.graphics.drawable.RippleDrawable(feedback,fill(color,12),null));
-        button.setMinWidth(0);
-        button.setMinimumWidth(0);
+        button.setBackground(feedback(color));
+        button.setMinWidth(dp(48));
+        button.setMinimumWidth(dp(48));
         button.setMinimumHeight(dp(48));
-        button.setPadding(dp(12),dp(8),dp(12),dp(8));
+        button.setSingleLine(false);
+        button.setPadding(dp(10),dp(8),dp(10),dp(8));
         button.setStateListAnimator(null);
         button.setOnClickListener(view->action.run());
         return button;
@@ -180,24 +231,103 @@ public final class MainActivity extends Activity {
     }
     void gap(LinearLayout parent,int height) { parent.addView(new Space(this),-1,dp(height)); }
     void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_LONG).show(); }
-    private void info(String title,String message) {
-        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("닫기",null).show();
+    // Long account names and the content scroll together. The actions stay in view.
+    AlertDialog.Builder sheet(String heading,LinearLayout body) {
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout paper=column(0);
+        TextView caption=title(heading,TITLE_SP);
+        caption.setPadding(dp(16),dp(16),dp(16),0);
+        paper.addView(caption);
+        paper.addView(body);
+        scroll.addView(paper);
+        return new AlertDialog.Builder(this).setView(scroll);
     }
+
+    AlertDialog present(AlertDialog.Builder builder) {
+        return present(builder.create());
+    }
+
+    AlertDialog present(AlertDialog dialog) {
+        dialog.show();
+        for (int which:new int[]{AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL,AlertDialog.BUTTON_POSITIVE}) {
+            Button b=dialog.getButton(which);
+            if (b==null || b.getVisibility()!=View.VISIBLE) continue;
+            boolean primary=which==AlertDialog.BUTTON_POSITIVE;
+            b.setBackground(feedback(primary?TEAL:WHITE));
+            b.setTextColor(primary?WHITE:TEAL);
+            b.setTextSize(BODY_SP);
+            b.setTypeface(STRONG);
+            b.setMinimumHeight(dp(48));
+            b.setMinimumWidth(dp(48));
+            b.setAllCaps(false);
+            b.setSingleLine(false);
+            b.setPadding(dp(14),dp(8),dp(14),dp(8));
+        }
+        return dialog;
+    }
+
+    private void info(String title,String message) {
+        LinearLayout box=column(16);
+        box.addView(label(message,BODY_SP,SUB,false));
+        present(sheet(title,box).setPositiveButton("닫기",null));
+    }
+    private void dismissGuide() {
+        guiding=false;
+        onboarding.edit().putBoolean("guide",false).apply();
+    }
+
+    private LinearLayout hint(String message,java.util.function.Consumer<LinearLayout> close) {
+        LinearLayout row=row();
+        row.setBackground(fill(PALE,12));
+        row.setPadding(dp(10),0,0,0);
+        TextView label=label(message,CAPTION_SP,TEAL,true);
+        label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        flex(row,label);
+        row.addView(button("안내 닫기",PALE,TEAL,()->{dismissGuide();close.accept(row);}));
+        return row;
+    }
+
+    private void guideHome(LinearLayout content) {
+        LinearLayout box=surface(12);
+        boolean connected=!accounts.connected().isEmpty();
+        String next=connected?(accounts.selected().isEmpty()?"계정을 체크하세요.":"실행 비용을 확인하세요.")
+            :accounts.order.isEmpty()?"계정 추가로 시작하세요.":"로그인을 이어서 연결하세요.";
+        box.addView(hint(next,ignored->dashboard()));
+        if (connected) {
+            gap(box,8);
+            box.addView(label("첫 연결 완료",SECTION_SP,TEAL,true));
+            if (daily.enabled()) {
+                box.addView(label("매일 "+clock(daily.start())+" ~ "+clock(daily.end()),BODY_SP,INK,true));
+                box.addView(label(daily.status(),CAPTION_SP,SUB,false));
+                box.addView(button("매일 예약 끄기",PALE,TEAL,()->{
+                    daily.configure(false,daily.start(),daily.end());
+                    dashboard();
+                }));
+            } else box.addView(label("매일 예약 꺼짐",BODY_SP,SUB,false));
+        } else if (!accounts.order.isEmpty()) {
+            String id=accounts.order.get(accounts.order.size()-1);
+            gap(box,8);
+            box.addView(button(accounts.name(id)+" 로그인 계속",TEAL,WHITE,()->login(id)));
+        }
+        content.addView(box);
+        gap(content,8);
+    }
+
     private void dashboard() {
+        if (demo!=null) return;
+        if (updates!=null) root.post(updates::onFocus);
         root.removeAllViews();
         ScrollView scroll=new ScrollView(this);
         scroll.setFillViewport(true);
-        LinearLayout content=column(20);
+        LinearLayout content=column(16);
+        content.setPadding(dp(16),dp(4),dp(16),dp(16));
         scroll.addView(content);
         flex(root,scroll);
-
         LinearLayout header=row();
         flex(header,title("FullAuto100",TITLE_SP));
-        if (supported) header.addView(button("예약",BG,TEAL,this::scheduleSettings));
-        header.addView(button("도움말",BG,TEAL,this::help));
+        header.addView(button("더보기",BG,TEAL,this::more));
         content.addView(header);
-        gap(content,12);
-
+        gap(content,4);
         if (!supported) {
             content.addView(title("WebView 업데이트 필요",TITLE_SP));
             gap(content,8);
@@ -205,68 +335,80 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        LinearLayout scheduleCard=surface(12);
-        LinearLayout scheduleHeader=row();
-        LinearLayout scheduleText=column(0);
-        scheduleText.addView(title("매일 예약 실행",SECTION_SP));
-        scheduleText.addView(label(DailyRun.active()?"예약 실행 중":daily.status(),CAPTION_SP,TEAL,true));
-        flex(scheduleHeader,scheduleText);
-        scheduleCard.addView(scheduleHeader);
-        if (DailyRun.active()) {
-            scheduleCard.addView(button("예약 실행 중지",WHITE,RED,DailyRun::cancelActive));
-        } else if (!daily.lastResult().isEmpty()) {
-            scheduleCard.addView(label(daily.lastResult(),CAPTION_SP,SUB,false));
+        boolean running=DailyRun.active();
+        if (guiding && !running) guideHome(content);
+        else content.addView(processOverview());
+        gap(content,8);
+        LinearLayout plan=surface(0);
+        String planStatus=running?"예약 실행 중":daily.status();
+        LinearLayout schedule=row();
+        schedule.setMinimumHeight(dp(52));
+        schedule.setPadding(dp(12),dp(6),dp(12),dp(6));
+        schedule.addView(label("예약·응모",BODY_SP,INK,true));
+        TextView status=label(planStatus,CAPTION_SP,TEAL,true);
+        status.setGravity(Gravity.END);
+        status.setPadding(dp(6),0,dp(8),0);
+        flex(schedule,status);
+        schedule.addView(label("›",TITLE_SP,TEAL,true));
+        schedule.setBackground(feedback(WHITE));
+        schedule.setContentDescription("예약·응모 설정, "+planStatus);
+        schedule.setOnClickListener(v->scheduleSettings());
+        plan.addView(schedule);
+        if (running) plan.addView(button("예약 실행 중지",WHITE,RED,DailyRun::cancelActive));
+        if (!daily.lastResult().isEmpty()) {
+            TextView last=label("최근 예약  "+daily.lastResult(),CAPTION_SP,SUB,false);
+            last.setPadding(dp(12),0,dp(12),dp(8));
+            plan.addView(last);
         }
-        if (DailyRun.active()) {
-            content.addView(scheduleCard);
-            return;
-        }
-
-        content.addView(processOverview());
-        gap(content,20);
+        content.addView(plan);
+        gap(content,8);
 
         int count=accounts.selected().size();
         LinearLayout actions=row();
-        LinearLayout accountTitle=column(0);
-        accountTitle.addView(title("계정 순서",SECTION_SP));
-        accountTitle.addView(label(accounts.order.isEmpty()?"등록된 계정 없음":count+"개 선택 · 전체 "+accounts.order.size()+"개",CAPTION_SP,SUB,false));
-        flex(actions,accountTitle);
-        actions.addView(button("계정 추가",PALE,TEAL,()->editName(null)));
+        flex(actions,title("내 계정 "+accounts.order.size(),SECTION_SP));
+        boolean adding=guiding && accounts.order.isEmpty();
+        if (!running) actions.addView(button("계정 추가",adding?TEAL:BG,adding?WHITE:TEAL,()->editName(null)));
         content.addView(actions);
-        gap(content,8);
-
-        LinearLayout list=surface(0);
         if (accounts.order.isEmpty()) {
-            LinearLayout empty=column(16);
+            if (guiding) return;
+            LinearLayout empty=surface(16);
             empty.addView(title("첫 STOVE 계정 연결",SECTION_SP));
-            gap(empty,4);
-            empty.addView(label("계정을 추가해 로그인한 뒤 플레이크샵에서 ‘연결 확인’을 누르세요.",BODY_SP,SUB,false));
-            list.addView(empty);
+            gap(empty,6);
+            empty.addView(label("계정 추가에서 별명을 정하고 로그인하세요. 플레이크샵으로 돌아와 연결 확인을 누르면 됩니다.",BODY_SP,SUB,false));
+            content.addView(empty);
+            return;
         }
-        for (int index=0; index<accounts.order.size(); index++) {
-            if (index>0) divider(list);
-            list.addView(accountRow(accounts.order.get(index),index+1,scroll));
+        for (int i=0;i<accounts.order.size();i++) {
+            if (i>0) gap(content,10);
+            content.addView(accountRow(accounts.order.get(i),i+1,scroll,running));
         }
-        content.addView(list);
-        gap(content,12);
-        content.addView(scheduleCard);
-        if (!accounts.order.isEmpty()) {
-            gap(content,12);
-            content.addView(label("계정 관리에서 실행 순서와 최근 5회 기록을 확인할 수 있습니다.",CAPTION_SP,MUTED,false));
-            LinearLayout footer=column(16);
-            footer.setBackgroundColor(WHITE);
-            root.addView(newSeparator());
-            Button start=button(count>0?count+"개 계정 실행":"실행할 계정 선택",count>0?TEAL:PALE,count>0?WHITE:SUB,
-                ()->confirm(accounts.selected()));
-            start.setEnabled(count>0);
-            footer.addView(start);
-            root.addView(footer);
-        }
+        if (running) return;
+        LinearLayout footer=column(12);
+        footer.setBackgroundColor(WHITE);
+        divider(root);
+        boolean selectable=!accounts.connected().isEmpty();
+        String prompt=selectable?"실행할 계정 선택":"관리에서 로그인하세요";
+        Button start=button(count>0?count+"개 계정 실행":prompt,count>0?TEAL:PALE,count>0?WHITE:SUB,
+            ()->confirm(accounts.selected()));
+        start.setEnabled(count>0);
+        start.setTextSize(SECTION_SP);
+        start.setMinimumHeight(dp(52));
+        footer.addView(start);
+        root.addView(footer);
+    }
+
+    private void more() {
+        LinearLayout body=column(16);
+        AlertDialog dialog=sheet("더보기",body).setNegativeButton("닫기",null).create();
+        if (supported) menuButton(body,dialog,"기록 저장",this::exportLogs);
+        menuButton(body,dialog,"업데이트 확인",()->updates.check(true));
+        menuButton(body,dialog,"도움말",this::help);
+        present(dialog);
     }
 
     private void scheduleSettings() {
-        LinearLayout box=column(20);
-        box.addView(label(DailyRun.active()?"예약 실행 중":daily.status(),BODY_SP,TEAL,true));
+        LinearLayout box=column(16);
+        if (DailyRun.active()) box.addView(label("예약 실행 중입니다. 변경 사항은 다음 실행부터 적용됩니다.",CAPTION_SP,TEAL,true));
         CheckBox enabled=choice("매일 자동 실행");
         enabled.setChecked(daily.enabled());
         box.addView(enabled);
@@ -281,29 +423,41 @@ public final class MainActivity extends Activity {
         flex(timeRow,to);
         box.addView(timeRow);
         gap(box,8);
-        box.addView(label("휴대폰 시간 기준으로 매일 선택한 시간대 안에서 한 번 실행합니다. 시작과 종료가 같으면 해당 시각에 예약합니다.",CAPTION_SP,SUB,false));
-        gap(box,6);
-        box.addView(label("연결된 모든 계정의 미션·슬롯·뽑기를 최대 3개씩 처리합니다. 뽑기에는 계정당 최대 3,000 플레이크가 사용됩니다.",CAPTION_SP,SUB,false));
+        box.addView(label("매일 이 시간대에 한 번 실행합니다. 두 시각이 같으면 그때 실행합니다.",CAPTION_SP,SUB,false));
+        gap(box,8);
+        box.addView(label("전체 연결 계정 · 최대 "+RunQueue.PARALLEL_LIMIT+"개씩",BODY_SP,INK,true));
+        box.addView(label("미션과 슬롯 후 뽑기에 계정당 최대 3,000 플레이크를 사용합니다.",CAPTION_SP,SUB,false));
+        if (!daily.permitted()) {
+            gap(box,8);
+            box.addView(label("예약을 켜려면 저장 후 알람 및 리마인더 권한을 허용하세요.",CAPTION_SP,RED,true));
+        }
+        gap(box,12);
+        divider(box);
+        CheckBox refresh=choice("로그인 상태 주기적으로 확인");
+        refresh.setChecked(SessionRefresh.enabled(this));
+        box.addView(refresh);
+        box.addView(label("예약과 별도로 90~210분마다 로그인 상태와 잔액을 확인합니다. 절전 중에는 늦어질 수 있습니다.",CAPTION_SP,SUB,false));
+        gap(box,12);
+        divider(box);
+        gap(box,12);
+        box.addView(title("계정별 경품 응모",SECTION_SP));
         List<String> ids=accounts.connected();
         Set<String> prizes=accounts.prizeAccounts(ids);
-        if (!ids.isEmpty()) {
-            gap(box,16);
-            divider(box);
+        if (ids.isEmpty()) {
+            box.addView(label("홈에서 계정을 연결한 뒤 응모할 계정을 선택하세요.",BODY_SP,SUB,false));
+        } else {
+            gap(box,6);
+            box.addView(label("수동·예약 공통 · 기본값은 미응모",CAPTION_SP,SUB,false));
+            gap(box,6);
+            box.addView(label("계정당 최대 1회 응모합니다. 플레이크샵에 표시된 비용이 추가로 듭니다.",CAPTION_SP,RED,true));
             gap(box,12);
-            box.addView(title("계정별 경품 응모",SECTION_SP));
-            box.addView(label("수동 실행과 예약 실행에 함께 적용합니다. 실행 중 변경한 설정은 다음 실행부터 적용됩니다.",CAPTION_SP,SUB,false));
             addPrizeOptions(box,ids,prizes);
         }
-        if (android.os.Build.VERSION.SDK_INT>=31 && !daily.permitted()) {
-            gap(box,10);
-            box.addView(label("화면을 끈 상태에서 예약을 시작하려면 Android의 알람 및 리마인더 권한이 필요합니다.",CAPTION_SP,SUB,false));
-        }
-        ScrollView scroll=new ScrollView(this);
-        scroll.addView(box);
-        new AlertDialog.Builder(this).setTitle("매일 예약 실행").setView(scroll)
+        present(sheet("예약·응모",box)
             .setNegativeButton("취소",null)
-            .setPositiveButton(!daily.permitted()?"저장 및 권한 설정":"저장",(dialog,which)->{
+            .setPositiveButton("저장",(dialog,which)->{
                 accounts.savePrizeAccounts(ids,prizes);
+                SessionRefresh.configure(this,refresh.isChecked());
                 daily.configure(enabled.isChecked(),times[0],times[1]);
                 dashboard();
                 if (enabled.isChecked() && !daily.permitted()) {
@@ -314,7 +468,7 @@ public final class MainActivity extends Activity {
                         toast("시스템 설정의 알람 및 리마인더에서 권한을 허용하세요.");
                     }
                 }
-            }).show();
+            }));
     }
 
     private static String clock(int minute) { return String.format(Locale.KOREA,"%02d:%02d",minute/60,minute%60); }
@@ -344,12 +498,12 @@ public final class MainActivity extends Activity {
         LinearLayout card=surface(0);
         card.setClipToOutline(true);
         FrameLayout hero=new FrameLayout(this);
-        hero.setMinimumHeight(dp(120));
+        hero.setMinimumHeight(dp(compact()?72:88));
         if (headerArt==null) headerArt=new HeaderArt(getResources());
         hero.setBackground(headerArt);
 
         LinearLayout copyRow=row();
-        copyRow.setPadding(dp(16),dp(16),dp(8),dp(16));
+        copyRow.setPadding(dp(14),dp(8),dp(8),dp(8));
         LinearLayout copy=column(0);
         copy.setGravity(Gravity.CENTER_VERTICAL);
         copy.addView(label("STOVE 플레이크샵",CAPTION_SP,0xff295259,true));
@@ -373,26 +527,28 @@ public final class MainActivity extends Activity {
                 arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 steps.addView(arrow,dp(12),-2);
             }
-            LinearLayout step=column(0);
+            LinearLayout step=row();
             step.setGravity(Gravity.CENTER);
-            step.addView(new StageGlyph(this,glyphs[index],TEAL),dp(20),dp(20));
-            gap(step,4);
-            TextView name=label(names[index],BODY_SP,INK,true);
+            step.addView(new StageGlyph(this,glyphs[index],TEAL),dp(16),dp(16));
+            TextView name=label(names[index],CAPTION_SP,INK,true);
+            name.setPadding(dp(3),0,0,0);
             name.setGravity(Gravity.CENTER);
-            step.addView(name,-1,-2);
-            flex(steps,step);
+            step.addView(name,-2,-2);
+            steps.addView(step,new LinearLayout.LayoutParams(0,-2,index==2?1.4f:1f));
         }
         card.addView(steps);
         return card;
     }
 
-    private LinearLayout accountRow(String id,int number,ScrollView scroll) {
-        LinearLayout card=column(12);
+    private LinearLayout accountRow(String id,int number,ScrollView scroll,boolean running) {
+        boolean ready=accounts.ready(id);
+        LinearLayout card=surface(12);
+        card.setPadding(dp(12),dp(4),dp(12),dp(10));
         LinearLayout top=row();
         CheckBox check=choice("");
         check.setMinimumWidth(dp(48));
         check.setChecked(accounts.enabled(id));
-        check.setEnabled(accounts.ready(id));
+        check.setEnabled(ready && !running);
         check.setContentDescription(accounts.name(id)+" 실행 선택");
         check.setOnCheckedChangeListener((view,checked)->{
             int offset=scroll.getScrollY();
@@ -402,62 +558,67 @@ public final class MainActivity extends Activity {
             next.post(()->next.scrollTo(0,offset));
         });
         top.addView(check);
-        LinearLayout text=column(0);
-        text.setPadding(0,0,dp(8),0);
-        TextView name=label(number+". "+accounts.name(id),SECTION_SP,INK,true);
+        TextView name=title(number+". "+accounts.name(id),SECTION_SP);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        text.addView(name);
-        String latest=accounts.logs(id).optString(0,"");
-        if (!accounts.ready(id)) {
-            text.addView(label("연결 전",CAPTION_SP,SUB,false));
-        } else if (latest.isEmpty()) {
-            text.addView(label("연결됨",CAPTION_SP,TEAL,false));
-        }
-        if (accounts.ready(id)) text.addView(label(flakeText(id),CAPTION_SP,TEAL,true));
-        if (!latest.isEmpty()) {
-            String[] parts=latest.split("\n",3);
-            TextView last=label(parts[0]+(parts.length>1?"\n"+parts[1]:""),CAPTION_SP,SUB,false);
-            last.setMaxLines(3);
-            last.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            text.addView(last);
-        }
-        flex(top,text);
-        boolean ready=accounts.ready(id);
-        top.addView(button(ready?"관리":"로그인",PALE,TEAL,()->{
-            if (ready) menu(id); else login(id);
-        }));
-        if (!ready) {
-            Button more=button("⋯",WHITE,SUB,()->menu(id));
-            more.setMinimumWidth(dp(48));
-            more.setContentDescription(accounts.name(id)+" 관리");
-            top.addView(more);
-        }
+        name.setPadding(0,0,dp(6),0);
+        flex(top,name);
+        TextView connection=label(ready?"연결됨":"연결 전",CAPTION_SP,ready?TEAL:RED,true);
+        connection.setPadding(dp(8),dp(3),dp(8),dp(3));
+        connection.setBackground(fill(ready?PALE:WARN,8));
+        top.addView(connection);
         card.addView(top);
-        if (ready || accounts.hasStats(id)) {
+        if (ready || accounts.flakeBalance(id)!=null) {
+            String[] balance=flakeText(id).split("\\n",2);
+            card.addView(label(balance[0],SECTION_SP,TEAL,true));
+            if (balance.length>1) card.addView(label(balance[1],CAPTION_SP,SUB,false));
+            else if (!running) card.addView(label("관리 → 플레이크 새로고침",CAPTION_SP,SUB,false));
+        }
+        if (!ready) card.addView(label(running?"예약 종료 후 관리에서 로그인하세요.":"관리에서 로그인 후 연결을 확인하세요.",CAPTION_SP,RED,false));
+        String latest=accounts.logs(id).optString(0,"");
+        String result=latest.isEmpty()?"실행 기록 없음":"최근  "+latest.split("\n",2)[0].replace("    "," · ");
+        card.addView(label(result,CAPTION_SP,result.contains("확인 필요")?RED:SUB,false));
+        if (!running) {
+            gap(card,8);
+            LinearLayout actions=row();
             Button details=button("계정 정보",PALE,TEAL,()->showStats(id));
             details.setContentDescription(accounts.name(id)+" 계정 정보");
-            LinearLayout detailRow=row();
-            TextView caption=label(accounts.hasStats(id)?"저장된 기록":"플레이 시간 · 결제",CAPTION_SP,SUB,false);
-            caption.setPadding(dp(8),0,dp(4),0);
-            flex(detailRow,caption);
-            detailRow.addView(details);
-            gap(card,6);
-            card.addView(detailRow);
+            flex(actions,details);
+            actions.addView(new Space(this),dp(8),1);
+            Button manage=button("관리",PALE,TEAL,()->menu(id));
+            manage.setContentDescription(accounts.name(id)+" 관리");
+            flex(actions,manage);
+            card.addView(actions);
         }
-        card.setOnClickListener(view->menu(id));
         return card;
     }
 
     private void help() {
-        new AlertDialog.Builder(this).setTitle("FullAuto100  "+BuildConfig.VERSION_NAME)
-            .setMessage("계정마다 STOVE에서 직접 로그인하세요. 로그인 유지 여부는 STOVE 세션에 따릅니다. 회원번호를 확인해 중복 등록과 중복 실행을 막습니다.\n\n잠금 실행 모드에서는 실행 중 화면을 잠글 수 있습니다. 화면 유지 모드는 앱을 열어 두세요. 전송된 요청은 취소되지 않으므로 재실행 전 결과를 확인하세요. 계정 오류는 기록하고 다음 순서로 넘어갑니다.\n\n공식 STOVE 앱이 아닙니다. 기기에 계정별 웹 데이터와 최근 5회 기록을 저장합니다.")
-            .setNeutralButton("업데이트 확인",(d,i)->updates.check(true))
-            .setNegativeButton("기록 저장",(d,i)->exportLogs())
-            .setPositiveButton("닫기",null).show();
+        LinearLayout body=column(16);
+        AlertDialog dialog=sheet("도움말",body).setPositiveButton("닫기",null).create();
+        body.addView(button("체험 다시 보기",TEAL,WHITE,()->{
+            dialog.dismiss();
+            startDemo(true,0);
+        }));
+        gap(body,12);
+        tip(body,"계정 연결","계정 추가에서 별명을 정하고 STOVE에 로그인하세요. 샵으로 돌아와 연결 확인을 누릅니다. 같은 회원은 중복으로 연결하거나 실행할 수 없습니다.");
+        tip(body,"선택과 실행","체크한 계정을 목록 순서로 최대 3개씩 진행합니다. 오류가 나도 다음 계정을 처리합니다. 관리에서 개별 실행과 순서 변경이 가능합니다.");
+        tip(body,"예약과 경품 응모","예약은 체크와 관계없이 연결된 모든 계정에 적용됩니다. 경품은 예약·응모에서 따로 선택한 계정만 응모하며 추가 비용이 듭니다.");
+        tip(body,"잠금과 중지","잠금 실행 중 표시가 나오면 화면을 꺼도 됩니다. 화면 유지 모드에서는 앱을 열어 두세요. 이미 보낸 요청은 취소되지 않습니다. 다시 실행하기 전에 관리에서 최근 기록을 확인하세요.");
+        tip(body,"로그인과 기록","이 기기에 계정별 웹 데이터와 최근 5회 기록을 저장합니다. STOVE 세션이 만료되면 관리 → 로그인 관리에서 다시 연결하세요.");
+        body.addView(label("FullAuto100 "+BuildConfig.VERSION_NAME+" · 비공식 앱",CAPTION_SP,MUTED,false));
+        present(dialog);
     }
+
+    private void tip(LinearLayout body,String heading,String detail) {
+        body.addView(label(heading,SECTION_SP,TEAL,true));
+        gap(body,4);
+        body.addView(label(detail,BODY_SP,SUB,false));
+        gap(body,16);
+    }
+
     private void exportLogs() {
-        if (accounts==null || accounts.order.isEmpty()) {toast("등록한 계정이 없습니다.");return;}
+        if (accounts==null || accounts.order.isEmpty()) {toast("홈에서 계정을 추가한 뒤 기록을 저장하세요.");return;}
         Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
             .setType("application/json").putExtra(Intent.EXTRA_TITLE,"FullAuto100-recent.json");
         try {startActivityForResult(intent,8);}
@@ -465,14 +626,14 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        updates.activityResult(request);
+        if (updates!=null) updates.activityResult(request);
         if (request!=8 || result!=RESULT_OK || data==null || data.getData()==null || accounts==null) return;
         try (java.io.OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")) {
             org.json.JSONObject records=new org.json.JSONObject();
             for(String id:accounts.order) records.put(accounts.name(id),accounts.logs(id));
             out.write(records.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
             toast("최근 기록을 저장했습니다.");
-        } catch(Exception e) {toast("기록 저장에 실패했습니다.");}
+        } catch(Exception e) {toast("기록을 저장하지 못했습니다. 다른 저장 위치를 선택하세요.");}
     }
     private void editName(String id) {
         EditText input=new EditText(this);
@@ -481,8 +642,19 @@ public final class MainActivity extends Activity {
         input.setSingleLine();
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(24)});
         if (id!=null) input.setText(accounts.name(id));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("계정 별명").setView(input)
-            .setNegativeButton("취소",null).setPositiveButton(id==null?"로그인":"저장",null).show();
+        LinearLayout body=column(16);
+        input.setMinHeight(dp(48));
+        input.setTextSize(SECTION_SP);
+        body.addView(input);
+        if (guiding && id==null) {
+            body.addView(hint("별명을 입력하세요.",body::removeView));
+        } else body.addView(label("비밀번호 대신 별명만 입력하세요.",CAPTION_SP,SUB,false));
+        if (id==null && daily.enabled()) {
+            gap(body,10);
+            body.addView(label(guiding?"매일 예약 켜짐 · 최대 3,000 플레이크":"연결 후 매일 뽑기에 최대 3,000 플레이크가 사용됩니다. 홈의 예약·응모에서 끌 수 있습니다.",CAPTION_SP,TEAL,true));
+        }
+        AlertDialog dialog=present(sheet("계정 별명",body)
+            .setNegativeButton("취소",null).setPositiveButton(id==null?"로그인":"저장",null));
         dialog.getButton(-1).setOnClickListener(v->{
             if (dailyBusy()) { dialog.dismiss(); return; }
             String name=input.getText().toString().trim();
@@ -497,6 +669,7 @@ public final class MainActivity extends Activity {
     }
     private void showStats(String id) {
         if (dailyBusy()) return;
+        SessionRefresh.interrupt();
         int offset=root.getChildAt(0).getScrollY();
         stats=new StatsScreen(this,root,accounts,id,()->{
             stats=null;
@@ -516,38 +689,66 @@ public final class MainActivity extends Activity {
     }
 
     private void menu(String id) {
-        List<String> items=new ArrayList<>();
+        if (dailyBusy()) return;
+        LinearLayout box=column(16);
+        AlertDialog dialog=sheet(accounts.name(id),box).setNegativeButton("닫기",null).create();
         if (accounts.ready(id)) {
-            items.add("이 계정만 실행");
-            items.add("플레이크 새로고침");
+            box.addView(button("이 계정만 실행",TEAL,WHITE,()->{
+                dialog.dismiss();
+                confirm(Collections.singletonList(id));
+            }));
+            gap(box,12);
+            box.addView(label("조회",CAPTION_SP,SUB,true));
+            gap(box,6);
+            action(box,dialog,"플레이크 새로고침",()->refreshFlakes(id));
         }
-        items.add("계정 정보");
-        items.add("로그인 관리");
-        items.add("최근 5회 기록");
-        items.add("별명 변경");
-        if (accounts.order.indexOf(id)>0) items.add("위로 이동");
-        if (accounts.order.indexOf(id)<accounts.order.size()-1) items.add("아래로 이동");
-        items.add("계정 삭제");
-        new AlertDialog.Builder(this).setTitle(accounts.name(id)).setItems(items.toArray(new String[0]),(d,index)->{
-            if (dailyBusy()) return;
-            switch (items.get(index)) {
-                case "이 계정만 실행" -> confirm(Collections.singletonList(id));
-                case "플레이크 새로고침" -> refreshFlakes(id);
-                case "계정 정보" -> showStats(id);
-                case "로그인 관리" -> login(id);
-                case "최근 5회 기록" -> history(id);
-                case "별명 변경" -> editName(id);
-                case "위로 이동" -> {accounts.move(id,-1);dashboard();}
-                case "아래로 이동" -> {accounts.move(id,1);dashboard();}
-                case "계정 삭제" -> new AlertDialog.Builder(this).setTitle(accounts.name(id)+" 삭제")
-                    .setMessage("앱에서 이 계정의 연결과 기록을 지웁니다. 사용 중인 웹 프로필은 앱 프로세스가 다시 시작될 때 삭제됩니다. STOVE 회원 자격은 유지됩니다.")
-                    .setNegativeButton("취소",null).setPositiveButton("삭제",(a,b)->{
-                        if (!dailyBusy()) {accounts.delete(id);ReportFile.purge(this,true);dashboard();}
-                    }).show();
-            }
-        }).show();
+        action(box,dialog,"최근 5회 기록",()->history(id));
+        gap(box,8);
+        divider(box);
+        gap(box,10);
+        box.addView(label("계정 편집",CAPTION_SP,SUB,true));
+        gap(box,6);
+        action(box,dialog,"로그인 관리",()->login(id));
+        action(box,dialog,"별명 변경",()->editName(id));
+        int index=accounts.order.indexOf(id);
+        if (index>0) action(box,dialog,"위로 이동",()->{accounts.move(id,-1);dashboard();});
+        if (index<accounts.order.size()-1) action(box,dialog,"아래로 이동",()->{accounts.move(id,1);dashboard();});
+        gap(box,8);
+        box.addView(button("계정 삭제",WARN,RED,()->{dialog.dismiss();removeAccount(id);}));
+        present(dialog);
     }
+
+    private void action(LinearLayout section,AlertDialog dialog,String name,Runnable task) {
+        menuButton(section,dialog,name,()->{ if (!dailyBusy()) task.run(); });
+    }
+
+    private void menuButton(LinearLayout section,AlertDialog dialog,String name,Runnable task) {
+        Button item=button(name,PALE,TEAL,()->{
+            dialog.dismiss();
+            task.run();
+        });
+        item.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
+        section.addView(item);
+        gap(section,4);
+    }
+
+    private void removeAccount(String id) {
+        LinearLayout body=column(16);
+        body.addView(label("이 기기에서 연결과 기록을 지웁니다. 사용 중인 웹 프로필은 앱을 다시 시작할 때 삭제됩니다. STOVE 회원 자격은 유지됩니다.",BODY_SP,SUB,false));
+        AlertDialog dialog=present(sheet(accounts.name(id)+" 삭제",body)
+            .setNegativeButton("취소",null).setPositiveButton("삭제",(a,b)->{
+                if (dailyBusy()) return;
+                SessionRefresh.interrupt();
+                accounts.delete(id);
+                SessionRefresh.ensure(this);
+                ReportFile.purge(this,true);
+                dashboard();
+            }));
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setBackground(feedback(RED));
+    }
+
     private void refreshFlakes(String id) {
+        SessionRefresh.interrupt();
         editing=id;
         root.removeAllViews();
         LinearLayout header=column(16);
@@ -577,47 +778,57 @@ public final class MainActivity extends Activity {
             });
         } catch (IOException | RuntimeException e) {
             leaveLogin();
-            toast("웹 프로필을 열지 못했습니다.");
+            toast("웹 프로필을 열지 못했습니다. 관리에서 로그인을 확인하세요.");
         }
     }
     private void history(String id) {
         JSONArray logs=accounts.logs(id);
         List<String> lines=new ArrayList<>();
         for (int i=0;i<logs.length();i++) lines.add(logs.optString(i));
-        info(accounts.name(id)+"  ·  최근 기록",lines.isEmpty()?"실행 기록이 없습니다.":String.join("\n\n",lines));
+        info(accounts.name(id)+"  ·  최근 기록",lines.isEmpty()?"아직 기록이 없습니다. 홈에서 계정을 선택하고 실행하세요.":String.join("\n\n",lines));
     }
     private void login(String id) {
         if (dailyBusy()) return;
+        SessionRefresh.interrupt();
+        try {
+            loginScreen(id,()->shop.home(),()->shop.verify(),
+                (panel,listener)->shop=new Shop(panel,id,Shop.Mode.LOGIN,false,listener));
+        } catch (IOException|RuntimeException e) {leaveLogin();toast("웹 프로필을 열지 못했습니다.");}
+    }
+
+    interface LoginPanel {
+        void open(FrameLayout frame,Shop.Listener listener) throws IOException;
+    }
+
+    void loginScreen(String id,Runnable home,Runnable verify,LoginPanel loginPanel) throws IOException {
         editing=id;
         root.removeAllViews();
-        LinearLayout header=column(16);
+        LinearLayout header=column(12);
         LinearLayout bar=row();
         LinearLayout titles=column(0);
-        titles.addView(label("STOVE 로그인",CAPTION_SP,SUB,true));
-        titles.addView(title(accounts.name(id),TITLE_SP));
+        TextView account=title(accounts.name(id),SECTION_SP);
+        account.setSingleLine();
+        account.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titles.addView(account);
         flex(bar,titles);
         bar.addView(button("닫기",BG,SUB,this::leaveLogin));
         header.addView(bar);
-        gap(header,8);
         TextView host=label("reward.onstove.com",CAPTION_SP,SUB,false);
-        header.addView(host);
-        header.addView(label("SNS 로그인 시 ‘로그인 유지’가 있으면 선택하세요. 인증을 마치면 샵으로 돌아와 연결을 확인하세요.",CAPTION_SP,SUB,false));
-        var autofill=getSystemService(android.view.autofill.AutofillManager.class);
-        if (autofill!=null && !autofill.isEnabled()) {
-            header.addView(label("자동완성을 쓰려면 기기 설정에서 비밀번호 관리자를 선택하세요.",CAPTION_SP,SUB,false));
-        }
-        gap(header,8);
-        LinearLayout actions=row();
-        flex(actions,button("샵으로",PALE,TEAL,()->shop.home()));
-        actions.addView(new Space(this),dp(8),1);
-        flex(actions,button("연결 확인",TEAL,WHITE,()->shop.verify()));
-        header.addView(actions);
-        root.addView(header);
+        titles.addView(host);
+        LoginSteps steps=new LoginSteps(this,home,verify,this::dismissGuide);
+        steps.attach(header,guiding);
+        ScrollView controls=new ScrollView(this) {
+            @Override protected void onMeasure(int width,int height) {
+                // Keep the web content usable with a keyboard or a short landscape window.
+                super.onMeasure(width,MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(height)*3/5,MeasureSpec.AT_MOST));
+            }
+        };
+        controls.addView(header);
+        root.addView(controls,-1,-2);
         divider(root);
         FrameLayout panel=new FrameLayout(this);
         flex(root,panel);
-        try {
-            shop=new Shop(panel,id,Shop.Mode.LOGIN,false,new Shop.Listener() {
+        loginPanel.open(panel,new Shop.Listener() {
                 public String authorize(String member) {
                     String result=accounts.bind(id,member,true);
                     if (result.isEmpty() && !accounts.hasStats(id)) ReportFile.purge(MainActivity.this,true);
@@ -628,16 +839,20 @@ public final class MainActivity extends Activity {
                 }
                 public void show(String stage,String ignored) {
                     host.setText(stage);
+                    if (stage!=null && (stage.contains(" ") || stage.startsWith("이미"))) steps.retry();
                     if (stage!=null && stage.startsWith("이미 ‘")) toast(stage);
                 }
+                public void loginDetected() { steps.signedIn(); }
                 public void result(String status,String message) {
                     if (!id.equals(editing)) return;
-                    if (status.equals("ready")) accounts.ready(id,true);
+                    if (status.equals("ready")) {
+                        accounts.ready(id,true);
+                        SessionRefresh.ensure(MainActivity.this);
+                    }
                     leaveLogin();
                     toast(status.equals("ready")?"플레이크샵 연결을 확인했습니다.":message);
                 }
-            });
-        } catch (IOException|RuntimeException e) {leaveLogin();toast("웹 프로필을 열지 못했습니다.");}
+        });
     }
     private void leaveLogin() { editing=null; dispose(); dashboard(); }
     private void dispose() {
@@ -664,41 +879,53 @@ public final class MainActivity extends Activity {
             box.addView(line);
             if (index+1<ids.size()) divider(box);
         }
-        gap(box,8);
-        box.addView(label("체크한 계정만 실행당 최대 1회 응모합니다. 사이트에 표시된 플레이크가 추가로 사용됩니다.",CAPTION_SP,SUB,false));
     }
     private void confirm(List<String> ids) {
         if (ids.isEmpty() || queue!=null || dailyBusy()) return;
-        Set<String> prizeAccounts=accounts.prizeAccounts(ids);
-        LinearLayout box=column(20);
-        addPrizeOptions(box,ids,prizeAccounts);
-        gap(box,6);
-        box.addView(label("설정 저장 또는 실행 시작을 누르면 다음 수동 실행과 매일 예약에도 이 선택을 적용합니다.",CAPTION_SP,TEAL,true));
-        gap(box,16);
-        box.addView(label("최대 3개 계정을 동시에 실행합니다. 각 계정은 미션·설문 보상과 슬롯을 처리한 뒤 남은 100 플레이크 뽑기를 진행합니다. 뽑기에는 계정당 최대 3,000 플레이크가 사용됩니다.",BODY_SP,SUB,false));
-        gap(box,16);
-        divider(box);
-        gap(box,8);
+        Set<String> prizes=accounts.prizeAccounts(ids);
+        LinearLayout box=column(16);
+        LinearLayout cost=column(12);
+        cost.setBackground(fill(PALE,12));
+        cost.addView(label("뽑기 비용 · 계정당 최대",CAPTION_SP,SUB,true));
+        cost.addView(label("3,000 플레이크",TITLE_SP,TEAL,true));
+        cost.addView(label("1회 100 플레이크 · 최대 30회",CAPTION_SP,SUB,false));
+        box.addView(cost);
+        gap(box,12);
+        if (!prizes.isEmpty()) {
+            box.addView(label("경품 응모 "+prizes.size()+"개 계정 · 추가 비용",BODY_SP,RED,true));
+            box.addView(label("계정당 최대 1회 응모합니다. 플레이크샵에 표시된 비용이 추가로 듭니다.",CAPTION_SP,SUB,false));
+        } else box.addView(label("경품 응모 안 함",BODY_SP,TEAL,true));
+        box.addView(label("응모 설정은 홈의 예약·응모에서 변경하세요.",CAPTION_SP,SUB,false));
+        gap(box,10);
         CheckBox background=choice("화면 잠금 중에도 실행");
         background.setChecked(true);
         box.addView(background);
-        box.addView(label("‘잠금 실행 중’이 표시되면 화면을 끌 수 있습니다. 화면 유지 모드에서는 앱을 열어 두세요.",CAPTION_SP,SUB,false));
-        ScrollView scroll=new ScrollView(this);scroll.addView(box);
-        new AlertDialog.Builder(this).setTitle("병렬 실행 확인").setView(scroll)
-            .setNeutralButton("설정 저장",(d,i)->{
-                accounts.savePrizeAccounts(ids,prizeAccounts);
-                toast("계정별 경품 응모 설정을 저장했습니다.");
-            })
+        divider(box);
+        gap(box,12);
+        box.addView(label("실행 순서 · 최대 "+RunQueue.PARALLEL_LIMIT+"개씩 동시 실행",CAPTION_SP,SUB,true));
+        for (int i=0;i<ids.size();i++) {
+            String id=ids.get(i);
+            gap(box,8);
+            LinearLayout line=row();
+            line.addView(position(i+1));
+            line.addView(new Space(this),dp(8),1);
+            flex(line,label(accounts.name(id),BODY_SP,INK,true));
+            if (prizes.contains(id)) line.addView(label("  응모",CAPTION_SP,TEAL,true));
+            box.addView(line);
+        }
+        present(sheet(ids.size()+"개 계정 실행 확인",box)
             .setNegativeButton("취소",null).setPositiveButton("실행 시작",(d,i)->{
-                if (dailyBusy()) return;
-                accounts.savePrizeAccounts(ids,prizeAccounts);
+                if (dailyBusy() || queue!=null) return;
+                SessionRefresh.interrupt();
+                if (guiding) dismissGuide();
                 results.clear();
-                queue=new RunQueue(ids,prizeAccounts,RunQueue.PARALLEL_LIMIT);
+                queue=new RunQueue(ids,prizes,RunQueue.PARALLEL_LIMIT);
                 keepAwake(true);
                 if (background.isChecked()) prepareBackground();
                 else next();
-            }).show();
+            }));
     }
+
     private void keepAwake(boolean active) {
         root.setKeepScreenOn(active);
         if (active) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -711,6 +938,9 @@ public final class MainActivity extends Activity {
         root.removeAllViews();
         LinearLayout box=column(20);
         box.addView(title("잠금 실행 준비 중",TITLE_SP));
+        gap(box,8);
+        box.addView(label("잠금 실행 중 표시가 나타날 때까지 앱을 열어 두세요.",BODY_SP,SUB,false));
+        gap(box,12);
         box.addView(button("전체 중지",WHITE,RED,this::stop));
         root.addView(box);
         Intent intent=new Intent(this,RunService.class);
@@ -785,20 +1015,22 @@ public final class MainActivity extends Activity {
         LinearLayout header=row();
         header.setPadding(dp(16),dp(12),dp(16),dp(12));
         LinearLayout titleBox=column(0);
-        titleBox.addView(title("계정 병렬 실행",TITLE_SP));
+        titleBox.addView(title("실행 중",TITLE_SP));
         batchProgress=label("",CAPTION_SP,TEAL,true);
         titleBox.addView(batchProgress);
         flex(header,titleBox);
         header.addView(button("전체 중지",WHITE,RED,this::stop));
         overlay.addView(header);
         TextView modeLabel=label(backgroundPanel!=null?"잠금 실행 중 · 화면을 꺼도 됩니다.":"화면 유지 모드 · 앱을 열어 두세요.",CAPTION_SP,SUB,true);
-        modeLabel.setPadding(dp(16),0,dp(16),dp(8));
+        modeLabel.setPadding(dp(16),dp(10),dp(16),dp(10));
+        modeLabel.setBackgroundColor(PALE);
         overlay.addView(modeLabel);
         ScrollView scroll=new ScrollView(this);
         LinearLayout list=column(16);
         for (String id:run.ids()) {
             LinearLayout card=surface(12);
             card.addView(title(accounts.name(id),SECTION_SP));
+            gap(card,6);
             TextView stage=label("대기",BODY_SP,TEAL,true);
             TextView details=label("",CAPTION_SP,SUB,false);
             TextView balance=label(flakeText(id),CAPTION_SP,TEAL,true);
@@ -889,8 +1121,11 @@ public final class MainActivity extends Activity {
         jobs.remove(id);
         String balance=flakeText(id);
         accounts.record(id,title,job.summary+"\n"+balance+"\n"+details);
-        results.add(accounts.name(id)+"    "+title+"\n"+(job.summary.isEmpty()?details:job.summary)+"\n"+balance);
-        if (stages.containsKey(id)) stages.get(id).setText(title);
+        results.add(new RunResult(accounts.name(id),title,(job.summary.isEmpty()?details:job.summary)+"\n"+balance));
+        if (stages.containsKey(id)) {
+            stages.get(id).setText(title);
+            if (!"완료".equals(title)) stages.get(id).setTextColor(RED);
+        }
         if (summaries.containsKey(id) && job.summary.isEmpty()) summaries.get(id).setText(details);
         job.close();
     }
@@ -915,34 +1150,56 @@ public final class MainActivity extends Activity {
         keepAwake(false);
         if (finishing || isFinishing() || isDestroyed()) return;
         dashboard();
-        String report=results.isEmpty()?"실행을 시작하기 전에 중지했습니다.":String.join("\n\n",results);
-        if (visible) info(title,report);
-        else pendingReport=title+"\n\n"+report;
+        if (visible) showResults(title);
+        else pendingReport=title;
+    }
+
+    private void showResults(String heading) {
+        LinearLayout body=column(16);
+        if (results.isEmpty()) body.addView(label("실행 시작 전에 중지했습니다. 홈에서 다시 실행할 수 있습니다.",BODY_SP,SUB,false));
+        else {
+            body.addView(label("다시 실행하기 전에 관리 → 최근 5회 기록에서 처리 내역을 확인하세요.",CAPTION_SP,SUB,false));
+            for (RunResult result:results) {
+                gap(body,12);
+                LinearLayout item=column(12);
+                boolean complete="완료".equals(result.status());
+                item.setBackground(fill(complete?PALE:WARN,12));
+                item.addView(label(result.name()+" · "+result.status(),BODY_SP,complete?TEAL:RED,true));
+                gap(item,4);
+                item.addView(label(result.summary(),CAPTION_SP,INK,false));
+                body.addView(item);
+            }
+        }
+        present(sheet(heading,body).setPositiveButton("홈으로",null));
     }
     // API 33+ uses the dispatcher registered in onCreate.
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed() { back(); }
     private void back() {
-        if (stats!=null) stats.back();
+        if (demo!=null) demo.back();
+        else if (stats!=null) stats.back();
         else if (queue!=null) stop();
-        else if (editing!=null) { if (!shop.back()) leaveLogin(); }
+        else if (editing!=null) { if (shop==null || !shop.back()) leaveLogin(); }
         else finish();
     }
     @Override protected void onStart() {
         super.onStart();
         visible=true;
+        if (demo!=null) return;
+        updates.onAppOpen();
         if (queue!=null) {
             keepAwake(true);
             if (waiting) next();
         }
         if (pendingReport!=null) {
-            info("실행 기록",pendingReport);
+            showResults(pendingReport);
             pendingReport=null;
         }
     }
 
     @Override protected void onResume() {
         super.onResume();
+        if (demo!=null) return;
         daily.ensure();
         if (!usingAccount()) dashboard();
     }

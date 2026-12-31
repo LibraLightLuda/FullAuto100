@@ -68,7 +68,7 @@ final class RosterPanel {
             button.setPadding(0,0,0,0);
             button.setEnabled(count>1);
             button.setAlpha(count>1?1f:0.35f);
-            nav.addView(button,a.dp(42),a.dp(48));
+            nav.addView(button,a.dp(48),a.dp(48));
             if (direction<0) a.flex(nav,index);
         }
         pages.addOnPageChangeListener(new ViewPager.SimpleOnPageChangeListener(){
@@ -78,8 +78,9 @@ final class RosterPanel {
         });
         Button more=a.button("자세히 보기",surface,WHITE,()->details(pages.getCurrentItem()));
         more.setPadding(a.dp(9),0,a.dp(9),0);
-        nav.addView(more);
+        if (!a.compact()) nav.addView(more);
         card.addView(nav);
+        if (a.compact()) card.addView(more);
         return card;
     }
 
@@ -115,8 +116,6 @@ final class RosterPanel {
             words.addView(a.label("전투력  "+(c.optString("power").isEmpty()?"—":c.optString("power")),14,WHITE,true));
         }
         frame.addView(words,-1,-1);
-        frame.setContentDescription(c.optString("name")+" 캐릭터 자세히 보기");
-        frame.setOnClickListener(v->details(position));
         return frame;
     }
     private void select() {
@@ -125,16 +124,24 @@ final class RosterPanel {
             JSONObject c=roster.records.get(i);
             names[i]=c.optString("name")+"  ·  "+c.optString("job")+"  ·  전투력 "+(Roster.power(c)<0?"—":c.optString("power"));
         }
-        new AlertDialog.Builder(a).setTitle("원정대 캐릭터").setItems(names,(d,i)->pages.setCurrentItem(i,false))
-            .setNegativeButton("닫기",null).show();
+        LinearLayout list=a.column(16);
+        AlertDialog dialog=a.sheet("원정대 캐릭터",list).setNegativeButton("닫기",null).create();
+        for (int i=0;i<names.length;i++) {
+            int index=i;
+            Button entry=a.button(names[i],index==pages.getCurrentItem()?PALE:WHITE,TEAL,()->{
+                pages.setCurrentItem(index,false);
+                dialog.dismiss();
+            });
+            entry.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+            list.addView(entry);
+        }
+        a.present(dialog);
     }
     private void details(int position) {
         JSONObject c=roster.records.get(position);
         String name=c.optString("name");
-        ScrollView scroll=new ScrollView(a);
         LinearLayout panel=a.column(14);
         panel.setBackgroundColor(WHITE);
-        scroll.addView(panel);
         if (!c.optString("portrait").isEmpty()) panel.addView(portrait(c,position,true),-1,a.dp(284));
         a.gap(panel,10);
         panel.addView(a.label(c.optString("server")+" · "+c.optString("job")+" · Lv."+c.optString("level"),14,TEAL,true));
@@ -145,16 +152,21 @@ final class RosterPanel {
             JSONArray line=rows.optJSONArray(i);
             if (line!=null) row(panel,line.optString(0),line.optString(1));
         }
-        if (c.optBoolean("missing")) panel.addView(a.label("상세 정보를 가져오지 못했습니다.",14,RED,false));
-        new AlertDialog.Builder(a).setTitle(name).setView(scroll).setPositiveButton("닫기",null)
+        if (c.optBoolean("missing")) panel.addView(a.label("상세 정보를 불러오지 못했습니다. 전투정보실에서 확인하세요.",14,RED,false));
+        a.present(a.sheet(name,panel).setPositiveButton("닫기",null)
             .setNeutralButton("전투정보실",(dialog,i)->{
                 try { a.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://lostark.game.onstove.com/Profile/Character/"+Uri.encode(name)))); }
                 catch (ActivityNotFoundException e) { a.toast("브라우저가 필요합니다."); }
-            }).show();
+            }));
     }
     private void row(LinearLayout panel,String key,String value) {
         if (value.isEmpty()) return;
         a.gap(panel,9);
+        if (a.compact() || key.length()>10) {
+            panel.addView(a.label(key,CAPTION_SP,SUB,false));
+            panel.addView(a.label(value,BODY_SP,INK,true));
+            return;
+        }
         LinearLayout line=a.row();
         line.addView(a.label(key+"  ",13,SUB,false));
         TextView v=a.label(value,14,INK,true);

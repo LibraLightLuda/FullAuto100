@@ -25,6 +25,7 @@ void (async () => {
   const click = async element => background ? background.click(element) : element.click();
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const actionJitter = background?.options?.actionJitter === true;
+  const mobileMissions = background?.options?.mobileMissions === true;
   const actionDelay = ms => actionJitter ? Math.round(ms * (0.85 + Math.random() * 0.30)) : ms;
   const addFailure = (label, stage, reason, response) => {
     if (state.failures.some(failure => failure.미션 === label && failure.사유 === reason)) return;
@@ -95,7 +96,7 @@ void (async () => {
   };
 
 
-  const GO = /^미션하기$/;
+  const GO = mobileMissions ? /^(?:미션하기|미션참여하기|미션하러가기)$/ : /^미션하기$/;
   const CLAIM = /^(받기|보상받기|플레이크받기|[\d,]+플레이크받기)$/;
   const RECEIVED = /^(?:[\d,]*플레이크)?(?:받기완료|수령완료|보상받기완료|보상수령완료|지급완료|이미수령|이미받음)$/;
   const ACHIEVED = /^(?:참여완료|미션완료|달성완료|미션달성)$/;
@@ -131,16 +132,59 @@ void (async () => {
     }
   };
   const confirmed = new WeakSet();
-  const done = card => !!card && ([card, ...card.querySelectorAll('button,span')].some(el => RECEIVED.test(text(el))) ||
-    !!card.querySelector('.flakeshop-mission-badge-receive_complete'));
-  const achieved = card => !!card && [card, ...card.querySelectorAll('button,span')].some(el => ACHIEVED.test(text(el)));
+  const statusElements = card => [card, ...card.querySelectorAll(mobileMissions ? 'button,span,a,[role="button"]' : 'button,span')]
+    .filter(el => !mobileMissions || el === card || (visible(el) && mobileCardOf(el) === card));
+  const done = card => !!card && (statusElements(card).some(el => RECEIVED.test(text(el))) ||
+    [...card.querySelectorAll('.flakeshop-mission-badge-receive_complete')]
+      .some(el => !mobileMissions || (visible(el) && mobileCardOf(el) === card)));
+  const achieved = card => !!card && statusElements(card).some(el => ACHIEVED.test(text(el)));
   const cardOf = el => {
     let card = el.closest('.stds-box');
     while (card && !card.querySelector('p,h2,h3,h4')) card = card.parentElement?.closest('.stds-box');
     return card || el.parentElement;
   };
-  const titleOf = card => text(card?.querySelector('p.text-xl,h2,h3,h4') || card?.querySelector('p'));
+  const mobileRewardLabel = /^(?:미션)?완료(?:시|하면)[\d,]+플레이크$/;
+  const mobileTitle = card => {
+    if (!card) return null;
+    const headings = 'p.text-xl,h2,h3,h4,h5,h6,[role="heading"]';
+    const owned = [...card.querySelectorAll(headings + ',p')].filter(el =>
+      !el.closest('button,a,[role="button"]') &&
+      (el.closest('.stds-box') === card || !el.closest('.stds-box')) &&
+      text(el) && !mobileRewardLabel.test(text(el)));
+    return owned.find(el => el.matches(headings)) || owned[0];
+  };
+  const titleOf = card => text(mobileMissions
+    ? mobileTitle(card) : card?.querySelector('p.text-xl,h2,h3,h4') || card?.querySelector('p'));
+  const missionScope = '[id^="mission-widget-"],[id^="content-mission-swiper-"],[id^="survey-mission-swiper-"],[id^="mission-banner-swiper-"]';
+  const mobileMissionSection = card => {
+    if (card.closest(missionScope)) return true;
+    const regionSelector = 'section,[role="region"]';
+    const region = card.closest(regionSelector);
+    return !!region && [...region.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')].some(heading =>
+      heading.closest(regionSelector) === region && !heading.closest('.stds-box') && visible(heading) &&
+      /^(?:데일리|위클리)미션(?:참여|$)/.test(text(heading)));
+  };
+  const mobileCardOf = control => {
+    for (let card = control.closest('.stds-box'); card; card = card.parentElement?.closest('.stds-box')) {
+      if (!mobileTitle(card)) continue;
+      // A renamed widget can still contain an ordinary mission card. Require its
+      // reward line before treating a control outside known widgets as a mission.
+      if (mobileMissionSection(card) || [...card.querySelectorAll('p,span,strong,div')].some(el =>
+        el.closest('.stds-box') === card && !el.closest('button,a,[role="button"]') &&
+        visible(el) && mobileRewardLabel.test(text(el)))) return card;
+      return null;
+    }
+    return null;
+  };
   const keyOf = card => titleOf(card) + '|' + (card.querySelector('img')?.getAttribute('src') || '');
+  // Mobile cards can render a different icon after visiting. Keep the identity
+  // stable through that transition and distinguish daily and weekly widgets.
+  const missionKey = card => {
+    if (!mobileMissions) return keyOf(card);
+    const widget = card.closest('[id^="mission-widget-"]');
+    const id = card.getAttribute('data-mission-no') || card.getAttribute('data-mission-id');
+    return (widget?.id || '') + '|' + (id || titleOf(card) || keyOf(card));
+  };
   const isPrize = card => /^경품응모(?:하기)?$/.test(titleOf(card));
   const excluded = card => !enabled(pickClaim(card)) && !rewardCards('post').includes(card) && !rewardCards('survey').includes(card) && ((isPrize(card) && !state.options.enterStovePoints) ||
     /미니게임.*(?:플레이|참여)|앱.*로그인|(?:게임설치|상품구매|플레이타임)/.test(
@@ -166,13 +210,39 @@ void (async () => {
     return cards;
   };
   const buttons = card => [...(card?.querySelectorAll('button,a,[role="button"]') || [])];
-  const pickGo = card => buttons(card).find(el => GO.test(text(el)));
-  const pickClaim = card => {
-    const candidates = buttons(card).filter(el => CLAIM.test(text(el)));
-    return candidates.find(enabled) || candidates[0];
+  const missionButton = (card, pattern) => {
+    const matches = buttons(card).filter(el => pattern.test(text(el)));
+    if (!mobileMissions || !card?.matches('.stds-box') || !mobileTitle(card)) {
+      return matches.find(enabled) || matches[0];
+    }
+    const owned = matches.filter(el => visible(el) && mobileCardOf(el) === card &&
+      !el.parentElement.closest('button,a,[role="button"]'));
+    const actionable = owned.filter(enabled);
+    return actionable.length === 1 ? actionable[0] : actionable.length === 0 ? owned[0] : null;
   };
-  const missionCards = () => [...new Set([
-    ...[...document.querySelectorAll('button')].filter(el => GO.test(text(el)) || CLAIM.test(text(el)) || RECEIVED.test(text(el)) || ACHIEVED.test(text(el))),
+  const pickGo = card => {
+    return missionButton(card, GO);
+  };
+  const pickClaim = card => {
+    return missionButton(card, CLAIM);
+  };
+  const mobileMissionCards = () => {
+    const cards = new Set();
+    const selector = '.stds-box :is(button,a,[role="button"],span,.flakeshop-mission-badge-receive_complete)';
+    for (const control of document.querySelectorAll(selector)) {
+      if (!visible(control)) continue;
+      const label = text(control);
+      const action = control.matches('button,a,[role="button"]');
+      if (!(action && (GO.test(label) || CLAIM.test(label))) && !RECEIVED.test(label) &&
+        !ACHIEVED.test(label) && !control.classList.contains('flakeshop-mission-badge-receive_complete')) continue;
+      const card = mobileCardOf(control);
+      if (card) cards.add(card);
+    }
+    return [...cards];
+  };
+  const missionCards = () => mobileMissions ? mobileMissionCards() : [...new Set([
+    ...[...document.querySelectorAll('button')]
+      .filter(el => GO.test(text(el)) || CLAIM.test(text(el)) || RECEIVED.test(text(el)) || ACHIEVED.test(text(el))),
     ...[...document.querySelectorAll('.stds-box span,.flakeshop-mission-badge-receive_complete')]
       .filter(el => el.classList.contains('flakeshop-mission-badge-receive_complete') || (!el.childElementCount && (RECEIVED.test(text(el)) || ACHIEVED.test(text(el)))))
   ].map(cardOf))];
@@ -527,6 +597,15 @@ void (async () => {
       if (response?.code && response.code !== 6015) return 'unavailable';
       if (result) return result;
       if (activeAction?.manual) return 'manual';
+      if (mobileMissions && activeAction.stage === 'visit' && activeAction.record.kind === 'mission' &&
+          !activeAction.rechecked && !activeAction.raffle && !activeAction.requestStarted &&
+          performance.now() - activeAction.stageStarted > 4000) {
+        await closeActionWindows(activeAction);
+        returnFocus();
+        if (!read()) await refreshMissionState(activeAction, read);
+        activeAction.rechecked = true;
+        continue;
+      }
       if (activeAction?.stage === 'visit' && activeAction.popupBlocked && !activeAction.rechecked && !activeAction.requestStarted && !response) {
         const refreshed = await refreshMissionState(activeAction, read);
         if (read()) continue;
@@ -626,6 +705,9 @@ void (async () => {
       reveal(button);
       const current = getCard(), target = pick(current);
       if (current && excluded(current)) return false;
+      if (mobileMissions && target && !unobstructed(target)) {
+        target.scrollIntoView({ block:'start', inline:'nearest', behavior:'instant' });
+      }
       if (!current || done(current) || !enabled(target) || !unobstructed(target)) { await waitAction(activeAction); continue; }
       await click(target); return true;
     }
@@ -706,7 +788,7 @@ void (async () => {
       await refreshMissionState(action, () => done(getCard()) || enabled(pickClaim(getCard())));
     }
   };
-  const processCard = async (record, getCard, pickVisit, prepare) => {
+  const processCard = async (record, getCard, pickVisit, prepare, claimOnly = false) => {
     const action = { record, getCard, pickVisit, windows: [], responses: [], stage: null, stageStarted: 0, manual: false };
     activeAction = action;
     try {
@@ -716,12 +798,17 @@ void (async () => {
       if (excluded(getCard())) { skip(getCard()); record.status = 'excluded'; return; }
       if (done(getCard())) { record.received = true; record.status = 'received'; return; }
       const prize = isPrize(getCard());
-      if (prize && !achieved(getCard()) && !enabled(pickClaim(getCard()))) await enterPrize(record, getCard);
+      if (prize && !claimOnly && !achieved(getCard()) && !enabled(pickClaim(getCard()))) await enterPrize(record, getCard);
       if (prepare && !achieved(getCard()) && !enabled(pickClaim(getCard()))) await prepare(getCard);
       if (!prize && !achieved(getCard()) && !enabled(pickClaim(getCard())) && pickVisit && !record.missionClicked) {
         networkStage('visit');
         record.missionClicked = await clickFresh(getCard, pickVisit);
         if (!record.missionClicked && !done(getCard()) && !enabled(pickClaim(getCard()))) {
+          if (mobileMissions && record.kind === 'mission') {
+            record.status = 'pending';
+            record.failureReason = '미션 버튼이 가려졌거나 비활성화되어 다음 미션으로 넘어갔습니다.';
+            return;
+          }
           throw new Error(record.label + ' 미션하기 버튼을 누르지 못했습니다. 가림·비활성화·화면 변경을 확인하세요. 요청을 보내지 않아 응답 대기를 시작하지 않습니다.');
         }
       }
@@ -735,7 +822,14 @@ void (async () => {
       if (progress === 'claim' && !record.claimClicked) {
         networkStage('claim');
         record.claimClicked = await clickFresh(getCard, pickClaim);
-        if (!record.claimClicked && !record.receipt && !done(getCard())) throw new Error(record.label + ' 받기 버튼을 누르지 못했습니다.');
+        if (!record.claimClicked && !record.receipt && !done(getCard())) {
+          if (mobileMissions && record.kind === 'mission') {
+            record.status = 'pending';
+            record.failureReason = '받기 버튼을 누르지 못했습니다.';
+            return;
+          }
+          throw new Error(record.label + ' 받기 버튼을 누르지 못했습니다.');
+        }
         progress = await waitMission(() => record.receipt || done(getCard()) ? 'received' : null, record.label + ' 수령');
       }
       record.received = progress === 'received';
@@ -794,20 +888,38 @@ void (async () => {
       ['survey', rewardCards('survey')], ['banner', linksToProcess('banner')]]) {
       for (const card of cards) {
         if (done(card) || excluded(card)) continue;
-        const key = kind === 'post' || kind === 'banner' ? hrefOf(card) : keyOf(card);
+        const key = kind === 'mission' ? missionKey(card) : kind === 'survey' ? keyOf(card) : hrefOf(card);
         recordFor(kind + ':' + key, labelFor(kind, card), kind);
       }
     }
     state.missionsReady = true;
-    while (true) {
-      check();
-      const card = primaryCards().find(card => !done(card) && !visited.has(keyOf(card)));
-      if (!card) break;
-      const key = keyOf(card); visited.add(key);
-      if (excluded(card)) { skip(card); continue; }
-      const getCard = () => missionCards().find(card => keyOf(card) === key);
-      await processCard(recordFor('mission:' + key, titleOf(card), 'mission'), getCard, pickGo);
-    }
+    const retriedClaims = new Set();
+    const runPrimary = async () => {
+      while (true) {
+        check();
+        const card = primaryCards().find(card => {
+          if (done(card)) return false;
+          const key = missionKey(card);
+          if (!visited.has(key)) return true;
+          const previous = records.get('mission:' + key);
+          return mobileMissions && !retriedClaims.has(key) && enabled(pickClaim(card)) &&
+            !previous?.received && !previous?.claimClicked;
+        });
+        if (!card) break;
+        const key = missionKey(card);
+        const claimOnly = visited.has(key);
+        if (claimOnly) retriedClaims.add(key);
+        visited.add(key);
+        if (excluded(card)) { skip(card); continue; }
+        const getCard = () => missionCards().find(item => missionKey(item) === key);
+        const record = recordFor('mission:' + key, titleOf(card), 'mission');
+        await processCard(record, getCard, claimOnly ? null : pickGo, null, claimOnly);
+        if (claimOnly && record.received) {
+          state.failures = state.failures.filter(failure => failure.미션 !== record.label);
+        }
+      }
+    };
+    await runPrimary();
     const runLinks = async kind => {
       const visitedLinks = new Set();
       while (true) {
@@ -843,10 +955,15 @@ void (async () => {
         });
     }
     await runLinks('banner');
+    if (mobileMissions) {
+      // Newly mounted missions and late claims can appear after other widgets finish.
+      await sleep(500);
+      await runPrimary();
+    }
     for (const [kind, cards] of [['mission', primaryCards()], ['post', rewardCards('post')],
       ['survey', rewardCards('survey')], ['banner', rewardCards('banner')]]) {
       for (const card of cards.filter(done)) {
-        const key = kind === 'post' || kind === 'banner' ? hrefOf(card) : keyOf(card);
+        const key = kind === 'mission' ? missionKey(card) : kind === 'survey' ? keyOf(card) : hrefOf(card);
         const record = records.get(kind + ':' + key);
         if (record) Object.assign(record, { received: true, status: 'received' });
       }

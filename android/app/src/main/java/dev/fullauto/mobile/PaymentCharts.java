@@ -67,7 +67,8 @@ final class PaymentCharts {
             while (legend.size()>=COLORS.length) tail.add(legend.remove(legend.size()-1).amount);
             legend.add(tail);
         }
-        LinearLayout row=a.row();
+        LinearLayout row=a.compact()?a.column(0):a.row();
+        row.setGravity(Gravity.CENTER);
         View donut=new View(a) {
             final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas canvas) {
@@ -92,7 +93,7 @@ final class PaymentCharts {
         };
         donut.setContentDescription(legend.get(0).key+" "+data.percent(legend.get(0)));
         row.addView(donut,a.dp(98),a.dp(98));
-        row.addView(new Space(a),a.dp(10),1);
+        if (a.compact()) a.gap(row,10); else row.addView(new Space(a),a.dp(10),1);
         LinearLayout list=a.column(0);
         for (int i=0;i<legend.size();i++) {
             if (i>0) a.gap(list,7);
@@ -106,7 +107,7 @@ final class PaymentCharts {
             item.addView(a.label(" "+data.percent(g),13,INK,true));
             list.addView(item);
         }
-        a.flex(row,list);
+        if (a.compact()) row.addView(list); else a.flex(row,list);
         card.addView(row);
         return card;
     }

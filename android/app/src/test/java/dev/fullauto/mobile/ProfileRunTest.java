@@ -16,6 +16,30 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28)
 public class ProfileRunTest {
+    @Test public void sessionChecksAreRandomizedPersistedAndIndependentFromDailyEntry() {
+        Context context=RuntimeEnvironment.getApplication();
+        Accounts accounts=new Accounts(context.getSharedPreferences("profiles",Context.MODE_PRIVATE));
+        String id=accounts.add("test");
+        accounts.ready(id,true);
+        var scheduler=context.getSystemService(android.app.job.JobScheduler.class);
+        SessionRefresh.ensure(context);
+        var jobs=scheduler.getAllPendingJobs();
+        assertEquals(1,jobs.size());
+        var job=jobs.get(0);
+        assertEquals(SessionRefresh.class.getName(),job.getService().getClassName());
+        assertTrue(job.isPersisted());
+        assertTrue(job.getMinLatencyMillis()>=90*60_000L);
+        assertTrue(job.getMinLatencyMillis()<210*60_000L);
+        assertEquals(android.app.job.JobInfo.NETWORK_TYPE_ANY,job.getNetworkType());
+        SessionRefresh.ensure(context);
+        assertEquals(1,scheduler.getAllPendingJobs().size());
+        assertEquals(job.getMinLatencyMillis(),scheduler.getPendingJob(job.getId()).getMinLatencyMillis());
+        SessionRefresh.configure(context,false);
+        assertTrue(scheduler.getAllPendingJobs().isEmpty());
+        assertTrue(accounts.logs(id).length()==0);
+        assertTrue(accounts.ready(id));
+    }
+
     @Test public void sessionRecoveryReloadsOnceBeforeActionsAndNeverReplaysAnActiveJob() {
         Shop.SessionCheck session=new Shop.SessionCheck();
         for (int i=0;i<9;i++) {

@@ -18,6 +18,7 @@ final class Shop {
     enum Mode { LOGIN, AUTOMATIC, BALANCE }
 
     interface Listener {
+        default void loginDetected() {}
         String authorize(String member);
         void balance(String member, long amount);
         void show(String stage, String summary);
@@ -146,6 +147,13 @@ final class Shop {
                 }
             }
             @Override public void onPageFinished(WebView v,String url) {
+                if (mode==Mode.LOGIN && main && !disposed && !ending && shop(Uri.parse(url))) {
+                    int page=generation;
+                    v.evaluateJavascript(probe,value->{
+                        if (!disposed && !ending && generation==page && top()==v && reading(value)!=null)
+                            listener.loginDetected();
+                    });
+                }
                 if (!disposed && !ending && main && mode != Mode.LOGIN
                     && (!injected || pendingStatus != null) && shop(Uri.parse(url))) {
                     int current = ++generation;

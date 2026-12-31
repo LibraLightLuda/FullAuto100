@@ -12,7 +12,7 @@
     }
   };
   window.__stove100Background = {
-    options: {enterStovePoints: enterStovePoints === true, actionJitter: true},
+    options: {enterStovePoints: enterStovePoints === true, actionJitter: true, mobileMissions: true},
     async click(element) {
       if (location.origin !== 'https://reward.onstove.com' || !/^\/ko(?:\/event|\/)?$/.test(location.pathname)
           || identity() !== expected || document.hidden || !element?.isConnected || element.disabled ||

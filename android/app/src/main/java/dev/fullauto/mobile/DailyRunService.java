@@ -20,6 +20,7 @@ public final class DailyRunService extends RunService {
             finishRun();
             return START_NOT_STICKY;
         }
+        SessionRefresh.interrupt();
         run=new DailyRun(this,schedule);
         run.start();
         return START_NOT_STICKY;

@@ -26,6 +26,80 @@ const buildCode = (expected, prize=false) =>
   ')) return false;\n' + engine + '\nreturn !!window.stove100; })()';
 const code = buildCode('1001');
 
+async function checkNewMissions(browser) {
+  const page=await browser.newPage({viewport:{width:390,height:560},isMobile:true});
+  await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
+  await page.goto('https://reward.onstove.com/ko');
+  await page.evaluate('('+fixture+')({done:true,draws:30,slots:0})');
+  await mockMember(page,'1001');
+  const names=['슉슉용병단 방문하기','무한의 슈팅 방문하기','용사단 키우기 방문하기',
+    '전자오락수호대 방문하기','드드드드릴 방문하기','킹덤로얄매치 방문하기',
+    '라운지 챌린지 참여하기','스토어 온라인 게임관 방문하기','스토브 메인 방문하기',
+    '새 시즌 주말 산책','새 컬렉션 둘러보기'];
+  const unknownSuffix=Date.now().toString(36);
+  names[9]+=' '+unknownSuffix;
+  names[10]+=' '+unknownSuffix;
+  await page.evaluate(names=>{
+    window.steps=[];
+    const list=document.getElementById('mission-widget-1');
+    const newWidget=document.createElement('section');
+    newWidget.id='new-season-events';
+    list.after(newWidget);
+    function addCard(name,index) {
+      const box=document.createElement('div');
+      box.className='stds-box';
+      box.innerHTML=index>=9
+        ? '<p><span>완료 시</span> <strong>100 플레이크</strong></p><h5></h5><img><div class="stds-box"><span role="button"><span>미션</span> <span>하기</span></span></div>'
+        : '<span>완료 시 100 플레이크</span><p class="text-xl"></p><img><button>미션하기</button>';
+      box.querySelector(index>=9?'h5':'p').textContent=name;
+      if (index===1) box.querySelector('button').outerHTML='<a role="button">미션하기</a>';
+      const button=box.querySelector('button,a,[role="button"]');
+      function claim() {
+        box.querySelector('img').setAttribute('src','/new-icon.png');
+        // React-style rerender replaces the action after the new mission starts.
+        const target=index>=9?document.createElement('button'):button;
+        if (target!==button) button.replaceWith(target);
+        target.textContent='받기';
+        target.onclick=()=>{
+          window.steps.push('claim:'+index);
+          target.textContent='받기 완료';
+          if (index===7) addCard(names[8],8);
+          if (index===9) addCard(names[10],10);
+        };
+      }
+      if (index===4) button.textContent='받기 완료';
+      else if (index===3) claim();
+      else button.onclick=()=>{
+        window.steps.push('visit:'+index);
+        if (index===6) window.addEventListener('focus',claim,{once:true});
+        else claim();
+      };
+      (index>=9?newWidget:list).append(box);
+    }
+    names.slice(0,8).forEach(addCard);
+    addCard(names[9],9);
+    newWidget.insertAdjacentHTML('beforeend','<div class="stds-box"><h5>일반 사이트 메뉴</h5><button id="unrelated-action">미션하기</button></div>');
+    document.getElementById('unrelated-action').onclick=()=>window.steps.push('unrelated');
+  },names);
+  assert.equal(await page.evaluate(code),true);
+  let ack=0, state;
+  const deadline=Date.now()+40000;
+  do {
+    await page.waitForTimeout(75);
+    state=await page.evaluate(ticket=>window.__stove100Background.snapshot(ticket),ack);
+    ack=state.request;
+  } while(state.status==='running' && Date.now()<deadline);
+  const steps=await page.evaluate(()=>window.steps);
+  assert.equal(state.status,'complete',JSON.stringify({state,steps}));
+  for(const index of names.keys()) {
+    assert.equal(steps.filter(x=>x==='visit:'+index).length,[3,4].includes(index)?0:1,names[index]);
+    assert.equal(steps.filter(x=>x==='claim:'+index).length,index===4?0:1,names[index]);
+  }
+  assert(!steps.includes('unrelated'), 'unrelated action outside a mission widget must not be clicked');
+  console.log('PASS: mobile missions with unfamiliar names, nested controls, replaced buttons, late cards and unclaimed rewards');
+  await page.close();
+}
+
 async function checkAccounts(browser) {
   const profiles = [];
   const members = ['101','202','101','303'];
@@ -98,6 +172,7 @@ async function checkAccounts(browser) {
 (async()=>{
  const browser=await chromium.launch({headless:true});
  try {
+  await checkNewMissions(browser);
  for(const opts of [{draws:27,slots:2,lower:true,milestones:true,balanceChange:true},{draws:30,done:true},{draws:29,done:true,stop:true}]) {
    const ctx=await browser.newContext({viewport:{width:390,height:560},isMobile:true,hasTouch:true});
    await ctx.route('**/*',route=>{

@@ -28,6 +28,7 @@ public final class DailyAlarmReceiver extends BroadcastReceiver {
                  AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> {
                 schedule.invalidate();
                 schedule.ensure();
+                SessionRefresh.ensure(context);
             }
         }
     }
