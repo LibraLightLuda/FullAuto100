@@ -21,14 +21,40 @@ const mockMember = async (page, memberNo) => page.evaluate(memberNo => {
 },memberNo);
 const fixtureSource = read('../../outputs/stove100-background.test.cjs');
 const fixture = fixtureSource.slice(fixtureSource.indexOf('function fixture('),fixtureSource.indexOf('async function until'));
-const buildCode = (expected, prize=false) =>
+const buildCode = (expected, prize=false, batch=null) =>
   '(() => { if (!(' + bridge + ')(' + prize + ',' + identity + ',' + JSON.stringify(expected) +
-  ')) return false;\n' + engine + '\nreturn !!window.stove100; })()';
+  ',' + JSON.stringify(batch) + ')) return false;\n' + engine + '\nreturn !!window.stove100; })()';
 const code = buildCode('1001');
 
+async function finishRun(page, timeout=45000, observe=()=>{}) {
+  let ack=0, tapAck=0, accepted=false, snapshot;
+  const end=Date.now()+timeout;
+  do {
+    const result=await page.evaluate(({ack,tapAck,accepted})=>({
+      snapshot:window.__stove100Background.snapshot(ack,tapAck,accepted),
+      scale:devicePixelRatio*(visualViewport?.scale || 1)
+    }),{ack,tapAck,accepted});
+    snapshot=result.snapshot;
+    if (!snapshot) throw Error('The mobile bridge lost the verified session.');
+    observe(snapshot);
+    if (snapshot.request>ack) {
+      for (const child of page.context().pages()) if (child!==page) await child.close();
+      ack=snapshot.request;
+    }
+    if (snapshot.tap?.id>tapAck) {
+      const {id,x,y}=snapshot.tap;
+      await page.touchscreen.tap(x/result.scale,y/result.scale);
+      tapAck=id;
+      accepted=true;
+    }
+    if (snapshot.status==='running') await page.waitForTimeout(80);
+  } while (snapshot.status==='running' && Date.now()<end);
+  return snapshot;
+}
+
 async function checkNewMissions(browser) {
-  const page=await browser.newPage({viewport:{width:390,height:560},isMobile:true});
-  await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
+  const page=await browser.newPage({viewport:{width:390,height:560},isMobile:true,hasTouch:true});
+  await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width"><body></body>'}));
   await page.goto('https://reward.onstove.com/ko');
   await page.evaluate('('+fixture+')({done:true,draws:30,slots:0})');
   await mockMember(page,'1001');
@@ -82,13 +108,7 @@ async function checkNewMissions(browser) {
     document.getElementById('unrelated-action').onclick=()=>window.steps.push('unrelated');
   },names);
   assert.equal(await page.evaluate(code),true);
-  let ack=0, state;
-  const deadline=Date.now()+40000;
-  do {
-    await page.waitForTimeout(75);
-    state=await page.evaluate(ticket=>window.__stove100Background.snapshot(ticket),ack);
-    ack=state.request;
-  } while(state.status==='running' && Date.now()<deadline);
+  const state=await finishRun(page);
   const steps=await page.evaluate(()=>window.steps);
   assert.equal(state.status,'complete',JSON.stringify({state,steps}));
   for(const index of names.keys()) {
@@ -100,12 +120,91 @@ async function checkNewMissions(browser) {
   await page.close();
 }
 
+async function checkScheduledMissions(browser) {
+  const page=await browser.newPage({viewport:{width:390,height:560},deviceScaleFactor:2,isMobile:true,hasTouch:true});
+  await page.route('**/*',route=>route.fulfill({contentType:'text/html',
+    body:'<meta name="viewport" content="width=device-width"><body></body>'}));
+  await page.goto('https://reward.onstove.com/ko');
+  await page.evaluate('('+fixture+')({done:true,draws:30,slots:0})');
+  await mockMember(page,'1001');
+  await page.evaluate(()=>{
+    window.hit=[];
+    const list=document.getElementById('mission-widget-1');
+    for (let index=0;index<11;index++) {
+      const card=document.createElement('div');
+      card.className='stds-box';
+      card.innerHTML='<p class="text-xl">모의 미션 '+index+'</p><button>미션하기</button>';
+      const button=card.querySelector('button');
+      button.addEventListener('click',event=>{
+        const claim=button.textContent==='받기';
+        window.hit.push({index,claim,trusted:event.isTrusted,touch:event.sourceCapabilities?.firesTouchEvents});
+        button.textContent=claim?'받기 완료':'받기';
+      });
+      list.append(card);
+    }
+  });
+  const amounts=[2,5,3,1];
+  let remaining=11;
+  let initialDone;
+  for (const [index,amount] of amounts.entries()) {
+    const slices=amounts.length-index;
+    await page.evaluate(sample=>{
+      delete window.__stove100Background;
+      Math.random=()=>sample;
+    },(amount-0.5)/(remaining-slices+1));
+    const batch={kind:'missions',slices,deadline:Date.now()+60000};
+    assert.equal(await page.evaluate(buildCode('1001',false,batch)),true);
+    const stages=new Set();
+    const state=await finishRun(page,45000,snapshot=>stages.add(snapshot.stage.split(' · ')[0]));
+    assert.equal(state.status,'complete',JSON.stringify(state));
+    assert.deepEqual(state.omissions,[],'missions scheduled for later must not be reported as omissions');
+    assert(stages.has('미션 참여') && stages.has('보상 받기'),[...stages].join(', '));
+    const progress=state.summary.match(/^전체 (\d+)\/(\d+)개 · 이번 (\d+)\/(\d+)개 · 목표 (\d+)→(\d+)개$/);
+    assert(progress,state.summary);
+    const [done,total,doneHere,target,start,goal]=progress.slice(1).map(Number);
+    initialDone ??= start;
+    assert.equal(total,initialDone+11);
+    assert.equal(start,initialDone+11-remaining);
+    assert.equal(goal,start+amount);
+    assert.equal(done,goal);
+    assert.equal(doneHere,amount);
+    assert.equal(target,amount);
+    const result=await page.evaluate(()=>({attempts:stove100.missionsAttempted,path:location.pathname,hits:window.hit}));
+    assert.equal(result.attempts,amount);
+    assert.equal(result.path,'/ko','a mission slice never switches to roulette');
+    remaining-=amount;
+    assert.equal(result.hits.length,(11-remaining)*2);
+    assert(result.hits.every(hit=>hit.trusted && hit.touch),'the host must send trusted touchscreen input');
+    assert.equal(new Set(result.hits.filter(hit=>hit.claim).map(hit=>hit.index)).size,11-remaining);
+  }
+  console.log('PASS: 11 missions across 2/5/3/1 scheduled visits with trusted touchscreen input');
+  await page.close();
+}
+
+async function checkScheduledDraws(browser) {
+  const page=await browser.newPage({viewport:{width:390,height:560},isMobile:true,hasTouch:true});
+  await page.route('**/*',route=>route.fulfill({contentType:'text/html',
+    body:'<meta name="viewport" content="width=device-width"><body></body>'}));
+  await page.goto('https://reward.onstove.com/ko');
+  await page.evaluate('('+fixture+')({done:true,draws:29})');
+  await mockMember(page,'1001');
+  const batch={kind:'draws',slices:1,deadline:Date.now()+60000};
+  assert.equal(await page.evaluate(buildCode('1001',false,batch)),true);
+  const stages=new Set();
+  const state=await finishRun(page,45000,snapshot=>stages.add(snapshot.stage));
+  assert.equal(state.status,'complete',JSON.stringify(state));
+  assert.equal(state.summary,'전체 30/30회 · 이번 1/1회 · 목표 29→30회');
+  assert(stages.has('룰렛 돌리기 준비') && stages.has('룰렛 결과 확인'),[...stages].join(', '));
+  await page.close();
+  console.log('PASS: scheduled roulette exposes daily progress, batch range and live stage');
+}
+
 async function checkAccounts(browser) {
   const profiles = [];
   const members = ['101','202','101','303'];
   try {
     for (const member of members) {
-      const ctx = await browser.newContext({viewport:{width:390,height:560},isMobile:true});
+      const ctx = await browser.newContext({viewport:{width:390,height:560},isMobile:true,hasTouch:true});
       profiles.push(ctx);
       await ctx.route('**/*',route=>{
         const api=route.request().url().startsWith('https://api.onstove.com/');
@@ -141,17 +240,8 @@ async function checkAccounts(browser) {
       running.push({page,member,ctx});
     }
     await Promise.all(running.map(async ({page,member})=>assert.equal(await page.evaluate(buildCode(member)),true)));
-    const draws=await Promise.all(running.map(async ({page,member,ctx})=>{
-      let ack=0, snapshot;
-      const deadline=Date.now()+45000;
-      do {
-        await page.waitForTimeout(150);
-        snapshot=await page.evaluate('window.__stove100Background.snapshot('+ack+')');
-        if (snapshot.request>ack) {
-          for (const child of ctx.pages()) if(child!==page) await child.close();
-          ack=snapshot.request;
-        }
-      } while (snapshot.status==='running' && Date.now()<deadline);
+    const draws=await Promise.all(running.map(async ({page,member})=>{
+      const snapshot=await finishRun(page);
       assert.equal(snapshot.status,'complete',JSON.stringify(snapshot));
       const actions=await page.evaluate(()=>window.audit.map(event=>event.name));
       assert.equal(actions.filter(x=>x==='draw').length,1);
@@ -209,16 +299,7 @@ async function checkAccounts(browser) {
    assert.equal(await page.evaluate(code),true);
    assert.equal(await page.evaluate(code),false);
    if(opts.stop) await page.evaluate(()=>stove100.stop());
-   let ack=0, state;
-   const limit=Date.now()+45000;
-   do {
-    await page.waitForTimeout(180);
-    state=await page.evaluate('window.__stove100Background?.snapshot('+ack+')');
-    if(state.request>ack){
-      for(const child of ctx.pages()) if(child!==page) await child.close();
-      ack=state.request;
-    }
-   } while(state.status==='running' && Date.now()<limit);
+   const state=await finishRun(page);
    const events=await page.evaluate(()=>window.audit.map(x=>x.name));
    console.log(state,events);
    assert.equal(state.status,opts.stop?'stopped':'complete');
@@ -236,14 +317,14 @@ async function checkAccounts(browser) {
    }
    await ctx.close();
   }
-  const completedPage=await browser.newPage({viewport:{width:390,height:560},isMobile:true});
+  const completedPage=await browser.newPage({viewport:{width:390,height:560},isMobile:true,hasTouch:true});
   await completedPage.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
   await completedPage.goto('https://reward.onstove.com/ko');
   await completedPage.evaluate('('+fixture+')({done:true,draws:30,slots:2,slotPercent:true})');
   await completedPage.evaluate(()=>document.getElementById('mission-widget-1').remove());
   await mockMember(completedPage,'1001');
   assert.equal(await completedPage.evaluate(code),true);
-  await completedPage.waitForFunction(()=>!window.stove100.running,null,{timeout:30000});
+  await finishRun(completedPage);
   const completed=await completedPage.evaluate(()=>({
     status:stove100.status, slots:stove100.slots, audit:window.audit.map(e=>e.name)
   }));
@@ -256,7 +337,7 @@ async function checkAccounts(browser) {
   const prizeSource=read('../../outputs/stove100-prize.test.cjs');
   const prizeFixture=prizeSource.slice(prizeSource.indexOf('function fixture('),prizeSource.indexOf('(async()=>{'));
   for(const {enabled,poor,missing} of [{enabled:false},{enabled:true},{enabled:true,poor:true},{enabled:false,missing:true}]){
-   const prizePage=await browser.newPage({viewport:{width:390,height:560},isMobile:true});
+   const prizePage=await browser.newPage({viewport:{width:390,height:560},isMobile:true,hasTouch:true});
    let requests=0;
    await prizePage.route('**/*',route=>{
     const api=route.request().url().startsWith('https://api.onstove.com/');
@@ -275,13 +356,7 @@ async function checkAccounts(browser) {
    await prizePage.evaluate(()=>delete window.__stove100Background);
    await mockMember(prizePage,'1001');
    assert.equal(await prizePage.evaluate(buildCode('1001',enabled)),true);
-   let ack=0, state;
-   const end=Date.now()+30000;
-   do {
-    await prizePage.waitForTimeout(180);
-    state=await prizePage.evaluate('window.__stove100Background?.snapshot('+ack+')');
-    ack=state.request;
-   } while(state.status==='running' && Date.now()<end);
+   const state=await finishRun(prizePage);
    console.log('prize',enabled,state);
    assert.equal(requests,enabled&&!poor?1:0);
    assert.equal(state.status,missing?'partial':'complete',JSON.stringify(state));
@@ -310,6 +385,8 @@ async function checkAccounts(browser) {
   assert.deepEqual(outcome,{blocked:true,clicks:0});
   await switched.close();
   console.log('PASS: account change prevented a queued claim');
+  await checkScheduledMissions(browser);
+  await checkScheduledDraws(browser);
   await checkAccounts(browser);
   console.log('PASS mobile bridge');
  } finally {await browser.close();}

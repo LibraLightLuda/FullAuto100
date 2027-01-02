@@ -8,128 +8,336 @@ import android.content.SharedPreferences;
 import android.os.Build;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
-import java.util.Locale;
+import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongUnaryOperator;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 final class DailySchedule {
     static final String ALARM = "dev.fullauto.mobile.DAILY_ALARM";
     static final String START = "dev.fullauto.mobile.START_DAILY";
     static final String TICKET = "dailyTicket";
+    private static final long MINUTE = 60_000L;
+    private static final long GAP = 15 * MINUTE;
+    private static final long LEASE = 25 * MINUTE;
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("MM.dd HH:mm",Locale.KOREA);
 
-    record Plan(long day, long at, long expires) {}
+    enum Kind {
+        MISSIONS("missions","미션"), DRAWS("draws","룰렛");
+
+        final String engine, label;
+        Kind(String engine,String label) {
+            this.engine=engine;
+            this.label=label;
+        }
+    }
+
+    record Work(String id,Kind kind,long at,long deadline,int slices,int total,boolean retry) {
+        Shop.Batch batch() { return new Shop.Batch(kind.engine,slices,deadline); }
+        boolean prize() { return kind == Kind.MISSIONS && slices == 1 && !retry; }
+        String visit() { return kind.label+" "+(total-slices+1)+"/"+total+"회차"+(retry ? " · 재확인" : ""); }
+    }
+
+    private record Lane(String id,Kind kind,List<Long> times,int total,boolean retried) {
+        long at() { return times.isEmpty() ? Long.MAX_VALUE : times.get(0); }
+    }
+
+    private record Day(LocalDate date,ZoneId zone,List<Lane> lanes) {
+        String key() { return date+"@"+zone; }
+        long deadline() { return DailySchedule.deadline(date,zone); }
+    }
+
+    static long deadline(LocalDate date,ZoneId zone) {
+        return date.atTime(21,0).atZone(zone).toInstant().toEpochMilli();
+    }
 
     private final Context context;
     private final SharedPreferences prefs;
     private final AlarmManager alarms;
+    private final Clock clock;
 
     DailySchedule(Context context) {
+        this(context,Clock.systemUTC());
+    }
+
+    DailySchedule(Context context,Clock clock) {
         this.context = context.getApplicationContext();
+        this.clock = clock;
         prefs = context.getSharedPreferences("daily-schedule",Context.MODE_PRIVATE);
         alarms = context.getSystemService(AlarmManager.class);
     }
 
+    private List<String> accounts() {
+        return new Accounts(context.getSharedPreferences("profiles",Context.MODE_PRIVATE),false).connected();
+    }
+
     boolean enabled() { return prefs.getBoolean("enabled",true); }
-    int start() { return prefs.getInt("start",0); }
-    int end() { return prefs.getInt("end",60); }
     String lastResult() { return prefs.getString("result",""); }
     boolean permitted() { return Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms(); }
 
-    void configure(boolean enabled,int start,int end) {
-        boolean changed = enabled != enabled() || start != start() || end != end();
-        prefs.edit().putBoolean("enabled",enabled).putInt("start",start).putInt("end",end).apply();
-        if (changed) invalidate();
+    void configure(boolean enabled) {
+        prefs.edit().putBoolean("enabled",enabled).apply();
         ensure();
     }
 
-    void invalidate() {
+    void reschedule() {
         alarms.cancel(alarm());
-        prefs.edit().remove("at").remove("expires").remove("day").remove("zone").remove("ticket").apply();
+        prefs.edit().remove("nextSlice").apply();
+        ensure();
     }
 
     void ensure() {
-        if (!enabled() || !permitted()) return;
-        ZoneId zone = ZoneId.systemDefault();
-        long now = System.currentTimeMillis();
-        Plan plan = storedPlan();
-        if (plan != null && zone.getId().equals(prefs.getString("zone","")) && plan.expires() > now) {
-            if (plan.at() <= now) return; // The delivered alarm owns this window until it expires.
-        } else {
-            plan = nextPlan(Instant.ofEpochMilli(now),zone,start(),end(),lastDay(),
-                bound -> ThreadLocalRandom.current().nextLong(bound));
-            prefs.edit().putLong("at",plan.at()).putLong("expires",plan.expires())
-                .putLong("day",plan.day()).putString("zone",zone.getId()).apply();
+        List<String> ids=accounts();
+        if (!enabled() || !permitted() || ids.isEmpty()) {
+            alarms.cancel(alarm());
+            prefs.edit().remove("nextSlice").apply();
+            return;
         }
+        long now=clock.millis();
+        long lease=prefs.getLong("sliceLease",0);
+        if (lease > now) {
+            arm(lease);
+            return;
+        }
+        Day day=load(now,ids);
+        long due=tomorrow(day);
+        if (!prefs.getString("pausedDay","").equals(day.key())) {
+            for (Lane lane:day.lanes()) if (lane.at() < due) due=lane.at();
+        }
+        arm(Math.max(Math.max(now+1000,due),prefs.getLong("sliceDeferred",0)));
+    }
+
+    private void arm(long time) {
         try {
-            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,plan.at(),alarm());
+            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,time,alarm());
+            prefs.edit().putLong("nextSlice",time).apply();
         } catch (SecurityException revoked) {
-            invalidate();
+            prefs.edit().remove("nextSlice").apply();
         }
     }
 
     long consume() {
-        Plan plan = storedPlan();
-        long now = System.currentTimeMillis();
-        if (!enabled() || !permitted() || plan == null || now < plan.at()) return 0;
-        if (plan.day() <= lastDay() || now >= plan.expires()) {
-            if (plan.day()>lastDay()) result("예약 시간대가 지나 건너뜀");
-            invalidate();
+        if (!enabled() || !permitted()) return 0;
+        long now=clock.millis();
+        if (prefs.getLong("sliceLease",0) > now) return 0;
+        Day day=load(now,accounts());
+        if (due(day,now).isEmpty()) {
             ensure();
             return 0;
         }
-        if (!prefs.edit().putLong("lastDay",plan.day()).putLong("ticket",plan.at())
-            .remove("at").remove("expires").remove("day").commit()) return 0;
-        ensure();
-        return plan.at();
+        long ticket=prefs.getLong("sliceSequence",0)+1;
+        if (!prefs.edit().putLong("sliceTicket",ticket).putLong("sliceSequence",ticket)
+            .putLong("sliceLease",now+LEASE).commit()) return 0;
+        arm(now+LEASE);
+        return ticket;
     }
 
-    boolean claim(long ticket) {
-        return enabled() && ticket > 0 && ticket == prefs.getLong("ticket",0)
-            && prefs.edit().remove("ticket").commit();
+    List<Work> claim(long ticket) {
+        long now=clock.millis();
+        if (!enabled() || !permitted() || ticket <= 0 || ticket != prefs.getLong("sliceTicket",0)
+            || prefs.getLong("sliceLease",0) <= now || !prefs.edit().remove("sliceTicket").commit()) return Collections.emptyList();
+        List<Work> work=due(load(now,accounts()),now);
+        if (work.isEmpty()) release();
+        return work;
+    }
+
+    void defer(String message) {
+        if (prefs.getLong("sliceLease",0) == 0) return;
+        result(message);
+        prefs.edit().putLong("sliceDeferred",clock.millis()+GAP).apply();
+        release();
+    }
+
+    void release() {
+        prefs.edit().remove("sliceTicket").remove("sliceLease").apply();
+        ensure();
+    }
+
+    void stopToday() {
+        ZonedDateTime now=clock.instant().atZone(ZoneId.systemDefault());
+        prefs.edit().putString("pausedDay",now.toLocalDate()+"@"+now.getZone()).apply();
+    }
+
+    boolean completed(Work work,boolean success) {
+        long now=clock.millis();
+        Day day=load(now,accounts());
+        List<Lane> lanes=day.lanes();
+        for (int i=0;i<lanes.size();i++) {
+            Lane lane=lanes.get(i);
+            if (!lane.id().equals(work.id()) || lane.kind() != work.kind() || lane.at() != work.at()) continue;
+            List<Long> later=new ArrayList<>(lane.times().subList(1,lane.times().size()));
+            boolean retry=!success && later.isEmpty() && !lane.retried() && now+2*GAP < work.deadline();
+            if (retry) later.add(now+GAP);
+            lanes.set(i,new Lane(lane.id(),lane.kind(),later,lane.total(),retry));
+            spaceAccount(day,work.id(),now+GAP);
+            save(day);
+            return retry;
+        }
+        return false;
+    }
+
+    private static void spaceAccount(Day day,String id,long earliest) {
+        long latest=day.deadline()-GAP;
+        if (earliest > latest) return;
+        List<Lane> lanes=day.lanes();
+        for (int i=0;i<lanes.size();i++) {
+            Lane lane=lanes.get(i);
+            if (!lane.id().equals(id) || lane.at() >= earliest) continue;
+            List<Long> times=new ArrayList<>(lane.times());
+            // Keep the remaining visits separate when an alarm was delivered late.
+            long next=earliest;
+            for (int j=0;j<times.size() && times.get(j) < next;j++) {
+                times.set(j,next);
+                next=Math.min(next+GAP,latest);
+            }
+            lanes.set(i,new Lane(id,lane.kind(),times,lane.total(),lane.retried()));
+        }
     }
 
     void result(String message) {
-        prefs.edit().putString("result",DATE.format(ZonedDateTime.now())+" · "+message).apply();
+        prefs.edit().putString("result",DATE.format(clock.instant().atZone(ZoneId.systemDefault()))+" · "+message).apply();
     }
 
     String status() {
         if (!enabled()) return "꺼짐";
         if (!permitted()) return "알람 및 리마인더 권한 필요";
-        Plan plan = storedPlan();
-        return plan == null ? "예약 준비 중"
-            : "다음 실행 "+DATE.format(Instant.ofEpochMilli(plan.at()).atZone(ZoneId.systemDefault()));
+        long next=prefs.getLong("nextSlice",0);
+        return next == 0 ? "연결된 계정 대기 중"
+            : "다음 예약 "+DATE.format(Instant.ofEpochMilli(next).atZone(ZoneId.systemDefault()));
     }
 
-    private long lastDay() { return prefs.getLong("lastDay",Long.MIN_VALUE); }
-    private Plan storedPlan() {
-        long at = prefs.getLong("at",0);
-        return at == 0 ? null : new Plan(prefs.getLong("day",0),at,prefs.getLong("expires",0));
+    private List<Work> due(Day day,long now) {
+        long deadline=day.deadline();
+        if (now >= deadline || now < prefs.getLong("sliceDeferred",0)
+            || prefs.getString("pausedDay","").equals(day.key()))
+            return Collections.emptyList();
+        List<Lane> pending=new ArrayList<>(day.lanes());
+        pending.sort(Comparator.comparingLong(Lane::at));
+        List<Work> ready=new ArrayList<>();
+        Set<String> selected=new HashSet<>();
+        for (Lane lane:pending) {
+            if (lane.at() > now || !selected.add(lane.id())) continue;
+            ready.add(new Work(lane.id(),lane.kind(),lane.at(),deadline,lane.times().size(),lane.total(),lane.retried()));
+            if (ready.size() == RunQueue.PARALLEL_LIMIT) break;
+        }
+        return ready;
     }
+
+    private Day load(long now,List<String> accounts) {
+        ZonedDateTime local=Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault());
+        Day day=new Day(local.toLocalDate(),local.getZone(),new ArrayList<>());
+        String priorKey=prefs.getString("sliceDay","");
+        boolean changed=!day.key().equals(priorKey);
+        if (changed && !priorKey.isEmpty() && !priorKey.startsWith(day.date()+"@")
+            && !priorKey.equals(prefs.getString("pausedDay",""))) {
+            Set<Kind> missed=new LinkedHashSet<>();
+            for (Lane lane:readLanes()) if (!lane.times().isEmpty()) missed.add(lane.kind());
+            reportMissed(missed);
+        }
+        if (!changed) day.lanes().addAll(readLanes());
+        changed |= day.lanes().removeIf(lane -> !accounts.contains(lane.id()));
+        long deadline=day.deadline();
+        Set<Kind> missed=new LinkedHashSet<>();
+        for (int i=0;i<day.lanes().size();i++) {
+            Lane lane=day.lanes().get(i);
+            if (lane.times().isEmpty() || now < deadline) continue;
+            if (!prefs.getString("pausedDay","").equals(day.key())) missed.add(lane.kind());
+            day.lanes().set(i,new Lane(lane.id(),lane.kind(),Collections.emptyList(),lane.total(),false));
+            changed=true;
+        }
+        for (String id:accounts) changed |= planAccount(day,id,now,deadline);
+        reportMissed(missed);
+        if (changed) save(day);
+        return day;
+    }
+
+    private static boolean planAccount(Day day,String id,long now,long deadline) {
+        Map<Kind,Lane> previous=new EnumMap<>(Kind.class);
+        for (Lane lane:day.lanes()) if (lane.id().equals(id)) previous.put(lane.kind(),lane);
+        Lane missions=previous.get(Kind.MISSIONS), draws=previous.get(Kind.DRAWS);
+        if (missions != null && draws != null && missions.total() >= 0 && missions.total() == draws.total()) return false;
+        var random=ThreadLocalRandom.current();
+        int wanted=previous.isEmpty() ? random.nextInt(3,7)
+            : Math.max(1,previous.values().stream().mapToInt(lane -> lane.times().size()).max().orElse(0));
+        List<Long> missionTimes=planTimes(now,deadline,wanted,random::nextLong);
+        int total=missionTimes.size();
+        List<Long> drawTimes=planTimes(now,deadline,total,random::nextLong);
+        day.lanes().removeIf(lane -> lane.id().equals(id));
+        day.lanes().add(replan(id,Kind.MISSIONS,missions,missionTimes,total));
+        day.lanes().add(replan(id,Kind.DRAWS,draws,drawTimes,total));
+        return true;
+    }
+
+    private static Lane replan(String id,Kind kind,Lane previous,List<Long> times,int total) {
+        // Older plans stored only remaining times. Preserve completed lanes and final retries.
+        boolean retried=previous != null && previous.retried();
+        if (previous != null && previous.times().isEmpty()) times=Collections.emptyList();
+        else if (retried && !times.isEmpty()) times=times.subList(times.size()-1,times.size());
+        return new Lane(id,kind,times,total,retried);
+    }
+
+    private void reportMissed(Set<Kind> missed) {
+        if (missed.isEmpty()) return;
+        List<String> labels=new ArrayList<>();
+        for (Kind kind:missed) labels.add(kind.label);
+        result("마감까지 실행하지 못한 예약 · "+String.join(", ",labels));
+    }
+
+    static List<Long> planTimes(long now,long deadline,int slices,LongUnaryOperator random) {
+        long from=now+1000;
+        if (from >= deadline) return Collections.emptyList();
+        // Aim to start the last visit at least 45 minutes before the hard cutoff.
+        long until=Math.max(from+1,deadline-45*MINUTE);
+        int count=Math.max(1,Math.min(slices,(int)((until-from)/(2*GAP))));
+        long width=(until-from)/count;
+        List<Long> result=new ArrayList<>();
+        for (int i=0;i<count;i++) {
+            long inset=width/4;
+            result.add(from+i*width+inset+random.applyAsLong(Math.max(1,width-2*inset)));
+        }
+        return result;
+    }
+
+    private long tomorrow(Day day) {
+        return day.date().plusDays(1).atStartOfDay(day.zone()).toInstant().toEpochMilli();
+    }
+
+    private List<Lane> readLanes() {
+        List<Lane> lanes=new ArrayList<>();
+        try {
+            JSONArray saved=new JSONArray(prefs.getString("sliceLanes","[]"));
+            for (int i=0;i<saved.length();i++) {
+                JSONObject row=saved.getJSONObject(i);
+                JSONArray stored=row.getJSONArray("times");
+                List<Long> times=new ArrayList<>();
+                for (int j=0;j<stored.length();j++) times.add(stored.getLong(j));
+                lanes.add(new Lane(row.getString("id"),Kind.valueOf(row.getString("kind")),times,
+                    row.optInt("total",-1),row.optBoolean("retried")));
+            }
+        } catch (JSONException | IllegalArgumentException invalid) {
+            lanes.clear();
+        }
+        return lanes;
+    }
+
+    private void save(Day day) {
+        JSONArray saved=new JSONArray();
+        for (Lane lane:day.lanes()) {
+            Map<String,Object> row=new HashMap<>();
+            row.put("id",lane.id());
+            row.put("kind",lane.kind().name());
+            row.put("times",new JSONArray(lane.times()));
+            row.put("total",lane.total());
+            row.put("retried",lane.retried());
+            saved.put(new JSONObject(row));
+        }
+        prefs.edit().putString("sliceDay",day.key()).putString("sliceLanes",saved.toString()).apply();
+    }
+
     private PendingIntent alarm() {
         return PendingIntent.getBroadcast(context,2,new Intent(context,DailyAlarmReceiver.class).setAction(ALARM),
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-    }
-
-    static Plan nextPlan(Instant now, ZoneId zone, int start, int end, long lastDay,
-                         LongUnaryOperator random) {
-        LocalDate date = now.atZone(zone).toLocalDate();
-        if (end < start) date = date.minusDays(1);
-        for (; ; date = date.plusDays(1)) {
-            long day = date.toEpochDay();
-            if (day <= lastDay) continue;
-            long first = atMinute(date,start,zone);
-            long stop = atMinute(end < start ? date.plusDays(1) : date,end,zone);
-            if (start == end) {
-                if (first > now.toEpochMilli()) return new Plan(day,first,first+15*60_000L);
-                continue;
-            }
-            long earliest = Math.max(first,now.toEpochMilli()+1000);
-            if (stop > earliest) return new Plan(day,earliest+random.applyAsLong(stop-earliest),stop);
-        }
-    }
-
-    private static long atMinute(LocalDate day, int minute, ZoneId zone) {
-        return day.atTime(minute/60,minute%60).atZone(zone).toInstant().toEpochMilli();
     }
 }

@@ -4,7 +4,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.PowerManager;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.WindowManager;
+import android.webkit.WebView;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
@@ -16,6 +20,28 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28)
 public class ProfileRunTest {
+    @Test public void dispatchesOneTouchPairAtValidatedCoordinates() {
+        List<Integer> events=new ArrayList<>();
+        WebView target=new WebView(RuntimeEnvironment.getApplication()) {
+            @Override public boolean isAttachedToWindow() { return true; }
+            @Override public boolean isShown() { return true; }
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                assertEquals(InputDevice.SOURCE_TOUCHSCREEN,event.getSource());
+                assertEquals(42,event.getX(),0.01);
+                assertEquals(70,event.getY(),0.01);
+                events.add(event.getActionMasked());
+                return true;
+            }
+        };
+        target.setRight(100);
+        target.setBottom(100);
+        assertEquals(100,target.getWidth());
+        assertEquals(100,target.getHeight());
+        assertFalse(Shop.dispatchTap(target,100,70));
+        assertTrue(Shop.dispatchTap(target,42,70));
+        assertEquals(List.of(MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP),events);
+    }
+
     @Test public void sessionChecksAreRandomizedPersistedAndIndependentFromDailyEntry() {
         Context context=RuntimeEnvironment.getApplication();
         Accounts accounts=new Accounts(context.getSharedPreferences("profiles",Context.MODE_PRIVATE));

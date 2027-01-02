@@ -43,6 +43,7 @@ public final class MainActivity extends Activity {
     private HeaderArt headerArt;
     private UpdateFlow updates;
     private DailySchedule daily;
+    private TextView dailyProgress;
     private FirstRunDemo demo;
     private SharedPreferences onboarding;
     private boolean guiding;
@@ -54,6 +55,11 @@ public final class MainActivity extends Activity {
     static void dailyChanged() {
         MainActivity activity=currentActivity.get();
         if (activity!=null && !usingAccount() && !activity.isFinishing() && !activity.isDestroyed()) activity.dashboard();
+    }
+
+    static void dailyProgressChanged(String text) {
+        MainActivity activity=currentActivity.get();
+        if (activity!=null && activity.dailyProgress!=null && !activity.isDestroyed()) activity.dailyProgress.setText(text);
     }
 
     @Override protected void onCreate(Bundle state) {
@@ -297,10 +303,10 @@ public final class MainActivity extends Activity {
             gap(box,8);
             box.addView(label("첫 연결 완료",SECTION_SP,TEAL,true));
             if (daily.enabled()) {
-                box.addView(label("매일 "+clock(daily.start())+" ~ "+clock(daily.end()),BODY_SP,INK,true));
+                box.addView(label("매일 나눠 실행 · 오후 9시 마감",BODY_SP,INK,true));
                 box.addView(label(daily.status(),CAPTION_SP,SUB,false));
                 box.addView(button("매일 예약 끄기",PALE,TEAL,()->{
-                    daily.configure(false,daily.start(),daily.end());
+                    daily.configure(false);
                     dashboard();
                 }));
             } else box.addView(label("매일 예약 꺼짐",BODY_SP,SUB,false));
@@ -315,6 +321,7 @@ public final class MainActivity extends Activity {
 
     private void dashboard() {
         if (demo!=null) return;
+        dailyProgress=null;
         if (updates!=null) root.post(updates::onFocus);
         root.removeAllViews();
         ScrollView scroll=new ScrollView(this);
@@ -354,7 +361,12 @@ public final class MainActivity extends Activity {
         schedule.setContentDescription("예약·응모 설정, "+planStatus);
         schedule.setOnClickListener(v->scheduleSettings());
         plan.addView(schedule);
-        if (running) plan.addView(button("예약 실행 중지",WHITE,RED,DailyRun::cancelActive));
+        if (running) {
+            dailyProgress=label(DailyRun.progress(),CAPTION_SP,INK,false);
+            dailyProgress.setPadding(dp(12),0,dp(12),dp(8));
+            plan.addView(dailyProgress);
+            plan.addView(button("예약 실행 중지",WHITE,RED,DailyRun::cancelActive));
+        }
         if (!daily.lastResult().isEmpty()) {
             TextView last=label("최근 예약  "+daily.lastResult(),CAPTION_SP,SUB,false);
             last.setPadding(dp(12),0,dp(12),dp(8));
@@ -412,21 +424,11 @@ public final class MainActivity extends Activity {
         CheckBox enabled=choice("매일 자동 실행");
         enabled.setChecked(daily.enabled());
         box.addView(enabled);
-        int[] times={daily.start(),daily.end()};
-        LinearLayout timeRow=row();
-        Button from=button("시작 "+clock(times[0]),PALE,TEAL,()->{});
-        Button to=button("종료 "+clock(times[1]),PALE,TEAL,()->{});
-        from.setOnClickListener(v->chooseTime(times,0,"시작",from));
-        to.setOnClickListener(v->chooseTime(times,1,"종료",to));
-        flex(timeRow,from);
-        timeRow.addView(new Space(this),dp(8),1);
-        flex(timeRow,to);
-        box.addView(timeRow);
         gap(box,8);
-        box.addView(label("매일 이 시간대에 한 번 실행합니다. 두 시각이 같으면 그때 실행합니다.",CAPTION_SP,SUB,false));
+        box.addView(label("계정별 미션과 룰렛을 매일 같은 회차 수로 나눠 임의 시각에 실행합니다. 둘 다 기기 시각으로 오후 9시에 마감합니다.",CAPTION_SP,SUB,false));
         gap(box,8);
         box.addView(label("전체 연결 계정 · 최대 "+RunQueue.PARALLEL_LIMIT+"개씩",BODY_SP,INK,true));
-        box.addView(label("미션과 슬롯 후 뽑기에 계정당 최대 3,000 플레이크를 사용합니다.",CAPTION_SP,SUB,false));
+        box.addView(label("룰렛에 계정당 하루 최대 3,000 플레이크를 사용합니다.",CAPTION_SP,SUB,false));
         if (!daily.permitted()) {
             gap(box,8);
             box.addView(label("예약을 켜려면 저장 후 알람 및 리마인더 권한을 허용하세요.",CAPTION_SP,RED,true));
@@ -458,7 +460,7 @@ public final class MainActivity extends Activity {
             .setPositiveButton("저장",(dialog,which)->{
                 accounts.savePrizeAccounts(ids,prizes);
                 SessionRefresh.configure(this,refresh.isChecked());
-                daily.configure(enabled.isChecked(),times[0],times[1]);
+                daily.configure(enabled.isChecked());
                 dashboard();
                 if (enabled.isChecked() && !daily.permitted()) {
                     try {
@@ -469,16 +471,6 @@ public final class MainActivity extends Activity {
                     }
                 }
             }));
-    }
-
-    private static String clock(int minute) { return String.format(Locale.KOREA,"%02d:%02d",minute/60,minute%60); }
-
-    private void chooseTime(int[] times,int index,String title,Button button) {
-        int minute=times[index];
-        new TimePickerDialog(this,(picker,hour,minutes)->{
-            times[index]=hour*60+minutes;
-            button.setText(String.format(Locale.KOREA,"%s %s",title,clock(times[index])));
-        },minute/60,minute%60,true).show();
     }
 
     private boolean dailyBusy() {
@@ -747,6 +739,7 @@ public final class MainActivity extends Activity {
                 if (dailyBusy()) return;
                 SessionRefresh.interrupt();
                 accounts.delete(id);
+                daily.ensure();
                 SessionRefresh.ensure(this);
                 ReportFile.purge(this,true);
                 dashboard();
@@ -854,6 +847,7 @@ public final class MainActivity extends Activity {
                     if (!id.equals(editing)) return;
                     if (status.equals("ready")) {
                         accounts.ready(id,true);
+                        daily.ensure();
                         SessionRefresh.ensure(MainActivity.this);
                     }
                     leaveLogin();

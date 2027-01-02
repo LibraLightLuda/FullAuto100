@@ -48,7 +48,7 @@ public class RunService extends Service {
         int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
         PendingIntent open = PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),flags);
         Intent stop = new Intent(this,getClass()).setAction(STOP);
-        return new Notification.Builder(this,CHANNEL)
+        Notification.Builder builder=new Notification.Builder(this,CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle(loadingStats?"FullAuto100 계정 정보 조회 중":runTitle())
             .setContentText(progress)
@@ -56,11 +56,13 @@ public class RunService extends Service {
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .addAction(new Notification.Action.Builder(null,"전체 중지",
-                PendingIntent.getService(this,1,stop,flags)).build())
-            .build();
+                PendingIntent.getService(this,1,stop,flags)).build());
+        if (progress.contains("\n")) builder.setStyle(new Notification.BigTextStyle().bigText(progress));
+        return builder.build();
     }
 
     String runTitle() { return "FullAuto100 병렬 실행 중"; }
+    boolean cancelRequested() { return cancelled; }
 
     boolean attach(Runnable onStop) {
         if (!available || cancelled) return false;
@@ -78,6 +80,11 @@ public class RunService extends Service {
         // Watchdogs limit each account to 45 seconds of setup and 20 minutes of work.
         lock.acquire(22 * 60_000L);
         startForeground(NOTIFICATION,notification(progress));
+    }
+
+    void progress(String text) {
+        NotificationManager notifications=getSystemService(NotificationManager.class);
+        if (available && notifications.areNotificationsEnabled()) notifications.notify(NOTIFICATION,notification(text));
     }
 
     void finishRun() {

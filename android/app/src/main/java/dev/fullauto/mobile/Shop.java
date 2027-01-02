@@ -16,6 +16,15 @@ import java.util.*;
 final class Shop {
     static final String HOME = "https://reward.onstove.com/ko";
     enum Mode { LOGIN, AUTOMATIC, BALANCE }
+    record Batch(String kind, int slices, long deadline) {
+        JSONObject options() {
+            Map<String,Object> config=new HashMap<>();
+            config.put("kind",kind);
+            config.put("slices",slices);
+            config.put("deadline",deadline);
+            return new JSONObject(config);
+        }
+    }
 
     interface Listener {
         default void loginDetected() {}
@@ -35,24 +44,31 @@ final class Shop {
     private final ArrayList<WebView> children = new ArrayList<>();
     private final Mode mode;
     private final boolean automatic, prize;
+    private final Batch batch;
     private final WebView root;
     private CookieManager cookies;
     private final SessionCheck session=new SessionCheck();
     private boolean disposed, injected, ending, loginVerified;
     private int ack, generation, hiddenChecks;
+    private int tapAck;
+    private boolean tapAccepted;
     private final String probe, identity;
     private String verifiedMember, pendingStatus, pendingDetails;
     private List<String> pendingOmissions=List.of();
     private long lastBalance = -1;
 
     Shop(FrameLayout frame, String id, Mode mode, boolean prize, Listener listener) throws IOException {
+        this(frame,id,mode,prize,listener,null);
+    }
 
+    Shop(FrameLayout frame, String id, Mode mode, boolean prize, Listener listener, Batch batch) throws IOException {
         this.id = id;
         this.frame = frame;
         this.listener = listener;
         this.mode = mode;
         this.automatic = mode == Mode.AUTOMATIC;
         this.prize = prize;
+        this.batch = batch;
         identity = asset("identity.js");
         probe = "(" + asset("probe.js") + ")(" + identity + ",true)";
         root = create(true);
@@ -68,6 +84,8 @@ final class Shop {
                 automatic ? 45000 : 30000);
         }
         if (mode != Mode.LOGIN) root.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
+        if (batch != null) handler.postDelayed(() -> fail("오늘의 예약 마감 시각에 도달했습니다."),
+            Math.max(0,batch.deadline()-System.currentTimeMillis()));
         root.loadUrl(HOME);
     }
 
@@ -350,9 +368,11 @@ final class Shop {
         injected = true;
         handler.removeCallbacksAndMessages(null);
         handler.postDelayed(() -> fail("계정 처리 제한 시간 20분을 넘겼습니다."),1200000);
+        if (batch != null) handler.postDelayed(() -> fail("오늘의 예약 마감 시각에 도달했습니다."),
+            Math.max(0,batch.deadline()-System.currentTimeMillis()));
         try {
             String code = "(() => { if (!(" + asset("mobile.js") + ")(" + prize + "," + identity + ","
-                + JSONObject.quote(number) + ")) return false;\n"
+                + JSONObject.quote(number) + "," + (batch == null ? "null" : batch.options()) + ")) return false;\n"
                 + asset("stove-100.js") + "\nreturn !!window.stove100; })()";
             root.evaluateJavascript(code,value -> {
                 if (disposed || ending) return;
@@ -363,12 +383,23 @@ final class Shop {
     }
     private void poll() {
         if (disposed || ending) return;
-        root.evaluateJavascript("window.__stove100Background?.snapshot("+ack+")",json -> {
+        int page=generation;
+        root.evaluateJavascript("window.__stove100Background?.snapshot("+ack+","+tapAck+","+tapAccepted+")",json -> {
             if (disposed || ending) return;
             try {
                 JSONObject data = new JSONObject(json);
                 int ticket = data.getInt("request");
                 if (ticket > ack) { closeChildren(); ack = ticket; }
+                JSONObject tap = data.optJSONObject("tap");
+                if (tap != null && tap.getInt("id") > tapAck) {
+                    tapAck = tap.getInt("id");
+                    long now = System.currentTimeMillis();
+                    tapAccepted = page == generation && now >= tap.getLong("sampled")
+                        && now - tap.getLong("sampled") < 750 && now < tap.getLong("expires")
+                        && (batch == null || now < batch.deadline()) && root.getUrl() != null
+                        && shop(Uri.parse(root.getUrl()))
+                        && dispatchTap(root,(float)tap.getDouble("x"),(float)tap.getDouble("y"));
+                }
                 listener.show(data.getString("stage"),data.getString("summary"));
                 long amount = data.optLong("balance",-1);
                 if (amount >= 0 && amount != lastBalance) {
@@ -387,6 +418,26 @@ final class Shop {
                 } else handler.postDelayed(this::poll,200);
             } catch (Exception e) { fail("실행 상태를 읽지 못했습니다. 다시 실행하기 전에 결과를 확인하세요."); }
         });
+    }
+
+    static boolean dispatchTap(WebView view, float x, float y) {
+        if (!view.isAttachedToWindow() || !view.isShown()
+            || !(x >= 0 && x < view.getWidth() && y >= 0 && y < view.getHeight())) return false;
+        long downAt = SystemClock.uptimeMillis();
+        MotionEvent down = MotionEvent.obtain(downAt,downAt,MotionEvent.ACTION_DOWN,x,y,0);
+        try {
+            down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            if (!view.dispatchTouchEvent(down)) return false;
+        } finally {
+            down.recycle();
+        }
+        MotionEvent up = MotionEvent.obtain(downAt,SystemClock.uptimeMillis(),MotionEvent.ACTION_UP,x,y,0);
+        try {
+            up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            return view.dispatchTouchEvent(up);
+        } finally {
+            up.recycle();
+        }
     }
     void saveSession() {
         if (!disposed) ProfileCookies.flush(cookies);

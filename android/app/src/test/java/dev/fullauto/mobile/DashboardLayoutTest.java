@@ -141,8 +141,8 @@ public class DashboardLayoutTest {
             AlertDialog first=ShadowAlertDialog.getLatestAlertDialog();
             List<CheckBox> choices=new ArrayList<>();
             collectChecks(first.getWindow().getDecorView(),choices);
-            assertNotNull(withText(first.getWindow().getDecorView(),"시작 00:00"));
-            assertNotNull(withText(first.getWindow().getDecorView(),"종료 01:00"));
+            assertNotNull(withText(first.getWindow().getDecorView(),
+                "계정별 미션과 룰렛을 매일 같은 회차 수로 나눠 임의 시각에 실행합니다. 둘 다 기기 시각으로 오후 9시에 마감합니다."));
             assertEquals(4,choices.size());
             assertTrue(choices.get(0).isChecked());
             choices.subList(0,2).clear();
@@ -261,6 +261,10 @@ public class DashboardLayoutTest {
             View home=(View)field("root").get(activity);
             capture(home,320,640,"scheduled-run",false);
             assertNotNull(withText(home,"예약 실행 중"));
+            assertNotNull(withText(home,"예약 계정 확인 중"));
+            String progress="예약 중인 계정 · 룰렛 2/5회차\n룰렛 결과 확인\n전체 12/30회 · 이번 2/5회 · 목표 10→15회";
+            MainActivity.dailyProgressChanged(progress);
+            assertNotNull(withText(home,progress));
             assertTrue(withText(home,"예약 실행 중지").isClickable());
             assertEquals(0,countText(home,"1개 계정 실행"));
             assertEquals(0,countText(home,"관리"));

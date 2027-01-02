@@ -14,7 +14,7 @@ void (async () => {
 
   const state = window.stove100 = {
     running: true, stopped: false, completed: 0, clicks: 0, rewards: [],
-    recoveries: [], version: 'v5.8.1-slots', phase: 'preparing', step: 'missions', missionResults: [], responses: [], refreshChecks: [], failures: [],
+    recoveries: [], version: 'v5.8.1-slots', phase: 'preparing', step: 'missions', missionResults: [], pending: [], responses: [], refreshChecks: [], failures: [],
     popupOpened: 0, popupClosed: 0, untrackedPopups: 0, focusWaitMs: 0,
     stop() { this.stopped = true; activeAction?.wake?.(); }
   };
@@ -26,6 +26,12 @@ void (async () => {
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const actionJitter = background?.options?.actionJitter === true;
   const mobileMissions = background?.options?.mobileMissions === true;
+  const batch = mobileMissions ? background.options.batch : null;
+  const batchLimit = remaining => {
+    if (!batch || batch.slices === 1 || !remaining) return remaining;
+    // Leave enough work for the remaining visits whenever the site still has it.
+    return 1 + Math.floor(Math.random() * Math.max(1, remaining - batch.slices + 1));
+  };
   const actionDelay = ms => actionJitter ? Math.round(ms * (0.85 + Math.random() * 0.30)) : ms;
   const addFailure = (label, stage, reason, response) => {
     if (state.failures.some(failure => failure.미션 === label && failure.사유 === reason)) return;
@@ -59,6 +65,7 @@ void (async () => {
   if (actionJitter) Object.defineProperty(state, 'currentBalance', { get: balance });
   const check = () => {
     if (state.stopped) throw new Error('사용자 요청으로 중지했습니다.');
+    if (batch && Date.now() >= batch.deadline) throw new Error('오늘의 예약 마감 시각에 도달했습니다.');
     const allowed = state.phase === 'draws' ? location.pathname === '/ko/event' :
       state.phase === 'missions' ? /^\/ko\/?$/.test(location.pathname) : /^\/ko(?:\/|$)/.test(location.pathname);
     if (location.origin !== 'https://reward.onstove.com' || !allowed) {
@@ -75,7 +82,7 @@ void (async () => {
         await waitForeground(activeAction, deadline);
         deadline += state.focusWaitMs - pausedFocusMs; pausedFocusMs = state.focusWaitMs;
       }
-      const value = read();
+      const value = await read();
       if (value) return value;
       if (Date.now() >= deadline) break;
       await (activeAction ? waitAction(activeAction, 150) : sleep(150));
@@ -117,6 +124,7 @@ void (async () => {
   };
   const networkStage = stage => {
     activeAction.stage = stage;
+    if (batch?.kind === 'missions') activeAction.record.stage = stage;
     activeAction.stageStarted = typeof performance === 'undefined' ? 0 : performance.now();
   };
   const finishResponse = (action, stage, status, data, failed = false) => {
@@ -274,8 +282,8 @@ void (async () => {
     state.phase = 'navigating';
     console.log('[화면 준비] ' + label);
     const select = async (name, route) => {
-      const tab = await waitFor(() => {
-        if (!activeAction && state.missionsReady && dismissReceipt()) return null;
+      const tab = await waitFor(async () => {
+        if (!activeAction && state.missionsReady && await dismissReceipt()) return null;
         if (route.test(location.pathname)) return true;
         const matches = [...document.querySelectorAll('button,a,[role="tab"]')].filter(el => enabled(el) && text(el) === name);
         if (matches.length > 1) throw new Error(name + ' 탭이 여러 개라 중지했습니다.');
@@ -287,8 +295,8 @@ void (async () => {
     // Only the initial mission view and the handoff to draws may be remounted.
     // Never navigate away from an in-flight claim, prize entry or draw.
     const attempts = !activeAction && !state.clicks ? 3 : 1;
-    const read = () => {
-      if (!activeAction && state.missionsReady && dismissReceipt()) return null;
+    const read = async () => {
+      if (!activeAction && state.missionsReady && await dismissReceipt()) return null;
       return path.test(location.pathname) && ready();
     };
     for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -308,7 +316,7 @@ void (async () => {
         state.screenRetry = { label, attempt: attempt + 1, path: location.pathname,
           action: !onTarget ? '탭 다시 선택' : remount ? '화면 다시 열기' : '데이터 재확인' };
         state.recoveries.push({ ...state.screenRetry, atMs: Date.now(), reason: error.message });
-        if (remount && !read()) {
+        if (remount && !await read()) {
           const back = phase === 'draws' ? /^\/ko\/?$/ : /^\/ko\/event$/;
           await select(phase === 'draws' ? '미션' : '캡슐뽑기', back);
           await waitFor(() => back.test(location.pathname), '화면 복구용 탭 이동');
@@ -320,7 +328,7 @@ void (async () => {
   const receiptText = message => /플레이크.*(?:지급되었습니다|획득완료|받았습니다|수령했습니다)/.test(normalize(message));
   // Receipt dialogs can arrive after the final mission card has already updated.
   // Dismiss only proven receipts, without attributing them to the next mission.
-  const dismissReceipt = () => {
+  const dismissReceipt = async () => {
     const panels = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],.stds-dialog-panel,[id*="stds-dialog"]')].filter(visible);
     for (const panel of panels) {
       if (!panel.querySelector('.flakeshop-alert-receive_complete') && !receiptText(panel.innerText)) continue;
@@ -328,12 +336,13 @@ void (async () => {
       if (controls.length !== 1 || text(controls[0]) !== '확인' || confirmed.has(controls[0])) continue;
       check();
       confirmed.add(controls[0]);
-      controls[0].click();
+      if (mobileMissions) await click(controls[0]);
+      else controls[0].click();
       return true;
     }
     return false;
   };
-  const autoConfirm = () => {
+  const autoConfirm = async () => {
     if (!activeAction || activeAction.raffle) return;
     const dialogs = [...document.querySelectorAll(
       '[role="dialog"],[role="alertdialog"],dialog[open],.stds-modal,.stds-dialog,[id*="stds-dialog"],[class*="stds-dialog"],[class*="popup-common-"]'
@@ -341,9 +350,13 @@ void (async () => {
     for (const dialog of dialogs) {
       const candidates = [...dialog.querySelectorAll('button')].filter(el => enabled(el) && /^(확인|예|네|확인했습니다)$/.test(text(el)));
       if (candidates.length !== 1 || confirmed.has(candidates[0])) continue;
-      if (dialog.querySelector('.flakeshop-alert-receive_complete') || receiptText(dialog.innerText) ||
-        (activeAction.stage === 'claim' && alreadyReceived(dialog.innerText))) activeAction.record.receipt = true;
-      check(); confirmed.add(candidates[0]); candidates[0].click();
+      const {stage,record} = activeAction;
+      const sent = stage === 'claim' ? record.claimClicked : stage === 'visit' && record.missionClicked;
+      if (sent && (dialog.querySelector('.flakeshop-alert-receive_complete') || receiptText(dialog.innerText) ||
+        (stage === 'claim' && alreadyReceived(dialog.innerText)))) record.receipt = true;
+      check(); confirmed.add(candidates[0]);
+      if (mobileMissions) await click(candidates[0]);
+      else candidates[0].click();
     }
   };
   const closeOne = popup => {
@@ -525,8 +538,8 @@ void (async () => {
     state.refreshChecks.push(refresh); activeRefresh = refresh;
     try {
       await click(button);
-      await waitFor(() => {
-        returnFocus(); autoConfirm();
+      await waitFor(async () => {
+        returnFocus(); await autoConfirm();
         if (refresh.responses.some(response => response.failed || response.status >= 400)) throw new Error(action.record.label + ' 미션 재조회 서버/네트워크 오류.');
         if (read()) return true;
         // 페이지 틀의 응답이나 다른 카드 조회로 현재 미션의 재조회를 완료 처리하지 않습니다.
@@ -572,7 +585,7 @@ void (async () => {
     try {
       while (!resumed) {
         await waitForeground(action);
-        check(); autoConfirm(); returnFocus();
+        check(); await autoConfirm(); returnFocus();
         if (done(action.getCard()) || enabled(pickClaim(action.getCard())) || action.record.receipt || action.requestStarted || action.responses.some(item => item.stage === 'visit')) break;
         await waitAction(action, 100);
       }
@@ -588,7 +601,7 @@ void (async () => {
       await waitForeground(activeAction, until);
       until += state.focusWaitMs - pausedFocusMs; pausedFocusMs = state.focusWaitMs;
       if (Date.now() >= until) break;
-      check(); autoConfirm();
+      check(); await autoConfirm();
       if (activeAction?.windowError) throw activeAction.windowError;
       const responses = activeAction?.responses.filter(response => response.stage === activeAction.stage) || [];
       const response = responses.find(response => response.failed || response.code || response.status >= 400) || responses[responses.length - 1];
@@ -706,7 +719,7 @@ void (async () => {
         deadline += 20000;
         state.recoveries.push({ label: activeAction.record.label, action: '미션 버튼 재확인', atMs: Date.now() });
       }
-      check(); autoConfirm();
+      check(); await autoConfirm();
       if (card && (done(card) || excluded(card))) return false;
       const button = pick(card);
       if (!enabled(button)) {
@@ -802,6 +815,7 @@ void (async () => {
   const processCard = async (record, getCard, pickVisit, prepare, claimOnly = false) => {
     const action = { record, getCard, pickVisit, windows: [], responses: [], stage: null, stageStarted: 0, manual: false };
     activeAction = action;
+    if (batch?.kind === 'missions') record.inBatch = true;
     try {
       if (background) await background.begin(record.label);
       check();
@@ -810,6 +824,7 @@ void (async () => {
       if (done(getCard())) { record.received = true; record.status = 'received'; return; }
       const prize = isPrize(getCard());
       if (prize && !claimOnly && !achieved(getCard()) && !enabled(pickClaim(getCard()))) {
+        if (batch?.kind === 'missions') record.stage = 'prize';
         try {
           await enterPrize(record, getCard);
         } catch (error) {
@@ -908,15 +923,37 @@ void (async () => {
       return cards.filter(card => !received.has(hrefOf(card)));
     };
     const labelFor = (kind, card) => ({ mission: '', post: '인기 게시글: ', survey: '설문: ', banner: '클릭 배너: ' })[kind] + displayTitle(card);
+    const recordKey = (kind, card) => kind + ':' + (kind === 'mission' ? missionKey(card)
+      : kind === 'survey' ? keyOf(card) : hrefOf(card));
+    const allCards = () => [['mission', primaryCards()], ['post', rewardCards('post')],
+      ['survey', rewardCards('survey')], ['banner', rewardCards('banner')]];
     for (const [kind, cards] of [['mission', primaryCards()], ['post', linksToProcess('post')],
       ['survey', rewardCards('survey')], ['banner', linksToProcess('banner')]]) {
       for (const card of cards) {
         if (done(card) || excluded(card)) continue;
-        const key = kind === 'mission' ? missionKey(card) : kind === 'survey' ? keyOf(card) : hrefOf(card);
-        recordFor(kind + ':' + key, labelFor(kind, card), kind);
+        recordFor(recordKey(kind, card), labelFor(kind, card), kind);
       }
     }
     state.missionsReady = true;
+    const attempted = new Set();
+    const limit = batch?.slices > 1 ? batchLimit(records.size) : Infinity;
+    if (batch?.kind === 'missions') {
+      const completedBefore = new Set(allCards().flatMap(([kind,cards]) => cards
+        .filter(card => done(card) && !excluded(card)).map(card => recordKey(kind, card)))
+        .filter(key => !records.has(key)));
+      state.missionStart = completedBefore.size;
+      state.missionTarget = Math.min(limit,records.size);
+    }
+    state.missionsAttempted = 0;
+    const reserve = key => {
+      if (attempted.has(key)) return true;
+      if (attempted.size >= limit) return false;
+      attempted.add(key);
+      state.missionsAttempted = attempted.size;
+      if (batch?.kind === 'missions' && batch.slices === 1)
+        state.missionTarget = Math.max(state.missionTarget,attempted.size);
+      return true;
+    };
     const retriedClaims = new Set();
     const runPrimary = async () => {
       while (true) {
@@ -924,7 +961,7 @@ void (async () => {
         const card = primaryCards().find(card => {
           if (done(card)) return false;
           const key = missionKey(card);
-          if (!visited.has(key)) return true;
+          if (!visited.has(key)) return attempted.size < limit;
           const previous = records.get('mission:' + key);
           return mobileMissions && !retriedClaims.has(key) && enabled(pickClaim(card)) &&
             !previous?.received && !previous?.claimClicked;
@@ -935,6 +972,7 @@ void (async () => {
         if (claimOnly) retriedClaims.add(key);
         visited.add(key);
         if (excluded(card)) { skip(card); continue; }
+        if (!reserve('mission:' + key)) break;
         const getCard = () => missionCards().find(item => missionKey(item) === key);
         const record = recordFor('mission:' + key, displayTitle(card), 'mission');
         await processCard(record, getCard, claimOnly ? null : pickGo, null, claimOnly);
@@ -946,12 +984,13 @@ void (async () => {
     await runPrimary();
     const runLinks = async kind => {
       const visitedLinks = new Set();
-      while (true) {
+      while (attempted.size < limit) {
         check();
         const card = linksToProcess(kind).find(card => !visitedLinks.has(hrefOf(card)));
         if (!card) break;
         const href = hrefOf(card); visitedLinks.add(href);
         if (excluded(card)) { skip(card); continue; }
+        if (!reserve(kind + ':' + href)) break;
         const getCard = () => rewardCards(kind).find(card => hrefOf(card) === href);
         await processCard(recordFor(kind + ':' + href, labelFor(kind, card), kind), getCard,
           card => [...(card?.querySelectorAll('a[href]') || [])].find(link => link.href === href));
@@ -963,6 +1002,7 @@ void (async () => {
       const getCard = () => rewardCards('survey').find(card => keyOf(card) === key);
       if (excluded(getCard())) { skip(getCard()); continue; }
       if (done(getCard())) continue;
+      if (!reserve('survey:' + key)) break;
       const submitSurvey = card => buttons(card).find(button => /^설문참여하고[\d,]+플레이크받기$/.test(text(button)));
       await processCard(recordFor('survey:' + key, labelFor('survey', getCard()), 'survey'), getCard,
         submitSurvey, async getCard => {
@@ -984,15 +1024,19 @@ void (async () => {
       await sleep(500);
       await runPrimary();
     }
-    for (const [kind, cards] of [['mission', primaryCards()], ['post', rewardCards('post')],
-      ['survey', rewardCards('survey')], ['banner', rewardCards('banner')]]) {
+    for (const [kind, cards] of allCards()) {
       for (const card of cards.filter(done)) {
-        const key = kind === 'mission' ? missionKey(card) : kind === 'survey' ? keyOf(card) : hrefOf(card);
-        const record = records.get(kind + ':' + key);
+        const record = records.get(recordKey(kind, card));
         if (record) Object.assign(record, { received: true, status: 'received' });
       }
     }
     state.pending = pendingMissions();
+    if (batch?.slices > 1) {
+      const outstanding = state.missionResults.filter(record =>
+        !record.received && record.status !== 'excluded' && !omitFromMobileReport(record));
+      state.batchPending = outstanding.filter(record => attempted.has(record.key)).map(record => record.label);
+      state.deferredMissions = outstanding.length - state.batchPending.length;
+    }
   };
 
   const dialogPanels = () => [...document.querySelectorAll('.stds-dialog-panel,[role="dialog"],[role="alertdialog"]')].filter(visible);
@@ -1042,7 +1086,7 @@ void (async () => {
     const deadline = Date.now() + (entry?.complete ? 15000 : 5000);
     while (!slotPanel() && !entry?.exhausted && !entry?.button && Date.now() < deadline) {
       check();
-      dismissReceipt();
+      await dismissReceipt();
       await sleep(150);
       entry = slotEntry();
     }
@@ -1058,8 +1102,8 @@ void (async () => {
     slots.status = 'running';
     try {
       if (!slotPanel()) {
-        const open = await waitFor(() => {
-          dismissReceipt();
+        const open = await waitFor(async () => {
+          await dismissReceipt();
           const current = slotEntry();
           if (!current?.button) return false;
           reveal(current.button);
@@ -1174,19 +1218,14 @@ void (async () => {
     }
   };
 
-  try {
-    console.log('[STOVE 100] ' + state.version);
-    if (!background) console.warn('[실행 방식] 일반 스니펫은 백그라운드 완료를 보장하지 않습니다. 무인 실행은 FullAuto100 확장 기능에서 시작하세요.');
-    await runMissions();
-    state.step = 'slots';
-    await runSlots();
+  const runDraws = async () => {
     state.step = 'draws';
     const drawScreen = await goTab('캡슐뽑기', /^\/ko\/event$/, 'draws', () => {
       const value = readCount();
       return value === null ? null : { count: value };
     });
     const startCount = drawScreen.count;
-    const target = 30 - startCount;
+    const target = batchLimit(30 - startCount);
     state.startCount = startCount;
     state.target = target;
     await closeDrawResults();
@@ -1195,14 +1234,14 @@ void (async () => {
 
     let expected = startCount;
 
-    if (actionJitter && expected < 30) await sleep(actionDelay(1000));
-    while (expected < 30) {
+    if (actionJitter && target) await sleep(actionDelay(1000));
+    while (state.completed < target) {
       check();
       // The site replaces the draw button and counter during animation. Reacquire
       // both before dispatch, never replay a click once it has been sent.
       let candidate = null, since = 0;
-      const button = await waitFor(() => {
-        if (dismissReceipt()) return false;
+      const button = await waitFor(async () => {
+        if (await dismissReceipt()) return false;
         const now = readCount();
         if (now !== null && now !== expected) throw new Error('다른 실행 또는 수동 뽑기로 횟수가 변경되었습니다.');
         const current = findButton();
@@ -1245,9 +1284,23 @@ void (async () => {
       }
     }
     await closeDrawResults();
-    await claimDrawMilestones();
-    console.log(`뽑기 완료: 오늘 30/30회. 이번 실행 성공 확인: ${state.completed}회.`);
-    state.status = state.pending.length || state.slots.status === 'unconfirmed' ? 'partial' : 'complete';
+    if (expected === 30) await claimDrawMilestones();
+    console.log(`뽑기 완료: 오늘 ${expected}/30회. 이번 실행 성공 확인: ${state.completed}회.`);
+  };
+
+  try {
+    console.log('[STOVE 100] ' + state.version);
+    if (!background) console.warn('[실행 방식] 일반 스니펫은 백그라운드 완료를 보장하지 않습니다. 무인 실행은 FullAuto100 확장 기능에서 시작하세요.');
+    if (batch?.kind !== 'draws') {
+      await runMissions();
+      if (!batch || batch.slices === 1) {
+        state.step = 'slots';
+        await runSlots();
+      }
+    }
+    if (batch?.kind !== 'missions') await runDraws();
+    state.status = (batch?.slices > 1 ? state.batchPending?.length : state.pending.length)
+      || state.slots?.status === 'unconfirmed' ? 'partial' : 'complete';
     console.log(`처리 종료: 뽑기 ${state.completed}회, 보상 수령 확인 ${state.missionResults.filter(record => record.received).length}개, 미확인 ${state.pending.length}개. 상세: window.stove100.missionResults`);
   } catch (error) {
     state.status = state.stopped ? 'stopped' : 'error';
@@ -1285,7 +1338,11 @@ void (async () => {
           .map(displayTitle).filter(label => !mobileMissions || (label && !optionalMission(label) && !reportedTitles.has(reportTitle(label)))) : [])
     ])];
     if (mobileMissions) state.reportableMissions = state.missionResults.filter(record => !omitFromMobileReport(record));
-    if (state.status === 'complete' && state.pending.length) state.status = 'partial';
+    if (batch?.kind === 'missions' && batch.slices > 1) {
+      state.batchPending = state.reportableMissions.filter(record =>
+        record.inBatch && !record.received && record.status !== 'excluded').map(record => record.label);
+    }
+    if (state.status === 'complete' && state.pending.length && !(batch?.slices > 1)) state.status = 'partial';
     state.endBalance = balance();
     const startBalance = state.startBalance ?? null;
     if (startBalance !== null && state.endBalance !== null) {

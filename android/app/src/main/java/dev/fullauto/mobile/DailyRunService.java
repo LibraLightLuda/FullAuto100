@@ -1,6 +1,7 @@
 package dev.fullauto.mobile;
 
 import android.content.Intent;
+import java.util.List;
 
 public final class DailyRunService extends RunService {
     private DailyRun run;
@@ -11,17 +12,18 @@ public final class DailyRunService extends RunService {
         }
         if (run!=null) return START_NOT_STICKY;
         DailySchedule schedule=new DailySchedule(this);
-        if (!schedule.claim(intent.getLongExtra(DailySchedule.TICKET,0))) {
+        List<DailySchedule.Work> work=schedule.claim(intent.getLongExtra(DailySchedule.TICKET,0));
+        if (work.isEmpty()) {
             finishRun();
             return START_NOT_STICKY;
         }
         if (MainActivity.usingAccount()) {
-            schedule.result("다른 계정 작업이 진행 중이어서 건너뜀");
+            schedule.defer("다른 계정 작업이 진행 중이어서 예약을 미룸");
             finishRun();
             return START_NOT_STICKY;
         }
         SessionRefresh.interrupt();
-        run=new DailyRun(this,schedule);
+        run=new DailyRun(this,schedule,work);
         run.start();
         return START_NOT_STICKY;
     }

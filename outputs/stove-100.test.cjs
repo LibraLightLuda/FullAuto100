@@ -9,7 +9,8 @@ const source = fs.readFileSync(path.join(__dirname, 'stove-100.js'), 'utf8');
 async function run({ initial = 0, frozen = false, disabled = false, funds = 62000,
   overlay = false, interrupted = false, duplicate = false, jump = false, missing = false,
   origin = 'https://reward.onstove.com', startPath = '/ko/event', counterDelay = 0,
-  ignoreFirstTab = false, staleTab = false, updatingMs = 0, replaceButton = false, counterNever = false, duplicateCounter = false, dailyLimit = 30, decoyCount = false } = {}) {
+  ignoreFirstTab = false, staleTab = false, updatingMs = 0, replaceButton = false, counterNever = false, duplicateCounter = false, dailyLimit = 30, decoyCount = false,
+  batch = null, random = 0.5 } = {}) {
   let done = initial, clock = 0, clicks = 0, wrongClicks = 0, repeats = 0, active;
   const rect = { left: 0, top: 0, width: 100, height: 50 };
   const element = label => ({
@@ -44,10 +45,16 @@ async function run({ initial = 0, frozen = false, disabled = false, funds = 6200
   const dailySection = { parentElement: body, contains: el => el === dailyTitle || el === completedCard };
   const dailyTitle = { ...element('데일리 미션'), childElementCount: 0, parentElement: dailySection };
   const window = {};
+  if (batch) window.__stove100Background = {
+    options: {mobileMissions:true,batch},
+    click: async element => element.click(),
+    async finish() {}
+  };
   let released;
   const complete = new Promise(resolve => { released = resolve; });
   const context = vm.createContext({
     window, location,
+    Math: Object.assign(Object.create(Math),{random:()=>random}),
     Date: { now: () => clock },
     setTimeout(resolve, ms) { clock += ms; if (replaceButton && !missions && active === initialButton) {initialButton.isConnected = false; active = repeatButton;} if (interrupted) window.stove100.stop(); queueMicrotask(resolve); },
     console: {
@@ -104,4 +111,21 @@ if (require.main === module) (async () => {
   r = await run({ missing: true }); assert.equal(r.clicks, 0);
   r = await run({ origin: 'https://example.com' }); assert.equal(r.clicks, 0);
   console.log('PASS: 13 scenarios; 30/23/1/0 draws, repeat button, no 31st draw, no 1,000 draw, timeout, disabled, balance, overlay, stop, duplicate, count conflict, missing counter, wrong site.');
+  for (const amounts of [[5,5,10,10],[3,3,3,1,20]]) {
+    let before = 0;
+    for (const [index,amount] of amounts.entries()) {
+      const slices = amounts.length - index;
+      r = await run({initial:before, startPath:'/ko', batch:{kind:'draws',slices,deadline:86400000},
+        random:(amount-0.5)/(30-before-slices+1)});
+      assert.equal(r.state.status,'complete',r.state.error);
+      assert.equal(r.clicks,amount);
+      assert.deepEqual(r.transitions,['capsule']);
+      before=r.done;
+    }
+    assert.equal(before,30);
+  }
+  r = await run({batch:{kind:'draws',slices:1,deadline:0}});
+  assert.equal(r.clicks,0);
+  assert.match(r.state.error,/마감 시각/);
+  console.log('PASS: independently resumed roulette batches reach 30; cutoff blocks further input.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
